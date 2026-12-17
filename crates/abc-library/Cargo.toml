@@ -1,0 +1,11 @@
+[package]
+name = "abc-library"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Local library services of P2P ABC: personal library, collections, tags, reading progress, annotations, history."
+
+[dependencies]
+
+[lints]
+workspace = true

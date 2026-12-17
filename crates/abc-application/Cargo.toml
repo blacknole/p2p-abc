@@ -1,0 +1,11 @@
+[package]
+name = "abc-application"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Application layer of P2P ABC: use cases, coordination, permissions, events and ports (traits) between modules."
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "abc-storage"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Content-addressed object storage ports and adapters of P2P ABC: objects, quotas, integrity, recovery."
+
+[dependencies]
+
+[lints]
+workspace = true

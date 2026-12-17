@@ -1,0 +1,2 @@
+# MSRV is set to the toolchain pinned in rust-toolchain.toml; update both together.
+msrv = "1.100.1"

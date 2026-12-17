@@ -1,0 +1,27 @@
+# Rust
+/target
+**/target
+
+# Secrets — nothing secret ever travels by git (AGENTS.md §12)
+.env
+.env.*
+!.env.example
+*.kdbx
+*.keystore
+*.jks
+*.pem
+credentials.json
+service.json
+.nas-secrets
+nas-env.sh
+
+# Desktop (TASK 001b, not yet created)
+/apps/desktop/src-tauri/target
+apps/desktop/node_modules
+apps/desktop/dist
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

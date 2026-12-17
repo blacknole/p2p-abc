@@ -1,0 +1,30 @@
+# P2P Academic & Book Commons (P2P ABC) — workspace root.
+# Reference: MASTER_PROJECT_HANDBOOK.md v1.1.0, section 8 (modules) and section 10 (repository layout).
+# Only the crates needed for Milestone 1 exist. Crates for later milestones are
+# created at their milestone (AGENTS.md §18: no speculative abstractions).
+# External dependencies are added per task, verified against the registry at that
+# moment, and recorded (AGENTS.md §5). TASK 001 intentionally has none.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/abc-domain",
+    "crates/abc-storage",
+    "crates/abc-library",
+    "crates/abc-application",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "deny"
+
+[workspace.dependencies]
+# Populated task by task with registry-verified versions (see STATUS.md / CHANGELOG.md).
