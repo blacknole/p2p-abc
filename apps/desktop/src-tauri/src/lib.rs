@@ -10,7 +10,10 @@
 #![forbid(unsafe_code)]
 
 use abc_application::{LibraryStore, SearchFilters, WorkBundle};
-use abc_domain::{DigitalAsset, ReadingProgress, RightsStatus, WorkId, WorkType};
+use abc_domain::{
+    Annotation, AnnotationType, DigitalAsset, LibraryItem, ReadingProgress, ReadingStatus,
+    RightsStatus, WorkId, WorkType,
+};
 use abc_library::{CreateWorkRequest, ImportRequest, LibraryService, ServiceError};
 use abc_storage::{FileObjectStore, SqliteLibrary};
 use std::path::PathBuf;
@@ -146,6 +149,129 @@ fn get_progress(
 }
 
 #[tauri::command]
+fn read_asset_bytes(
+    state: tauri::State<'_, AppState>,
+    asset_id: String,
+) -> Result<Vec<u8>, String> {
+    state
+        .service
+        .read_asset_bytes(parse_id(&asset_id, "asset")?)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn update_work_metadata(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+    title: Option<String>,
+    subtitle: Option<String>,
+    abstract_text: Option<String>,
+    publication_year: Option<i32>,
+) -> Result<WorkBundle, String> {
+    state
+        .service
+        .update_work_metadata(
+            parse_id(&work_id, "work")?,
+            title,
+            subtitle,
+            abstract_text,
+            publication_year,
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+fn get_library_item(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+) -> Result<Option<LibraryItem>, String> {
+    state
+        .service
+        .store()
+        .get_library_item(&parse_id(&work_id, "work")?)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_reading_status(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+    status: String,
+) -> Result<(), String> {
+    let status = match status.as_str() {
+        "pending" => ReadingStatus::Pending,
+        "reading" => ReadingStatus::Reading,
+        "read" => ReadingStatus::Read,
+        "abandoned" => ReadingStatus::Abandoned,
+        other => return Err(format!("unknown reading status: {other}")),
+    };
+    state
+        .service
+        .set_reading_status(parse_id(&work_id, "work")?, status)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn set_favorite(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+    value: bool,
+) -> Result<(), String> {
+    state
+        .service
+        .set_favorite(parse_id(&work_id, "work")?, value)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn add_annotation(
+    state: tauri::State<'_, AppState>,
+    asset_id: String,
+    annotation_type: String,
+    page_number: Option<i64>,
+    content: Option<String>,
+) -> Result<Annotation, String> {
+    let annotation_type = match annotation_type.as_str() {
+        "highlight" => AnnotationType::Highlight,
+        "note" => AnnotationType::Note,
+        "bookmark" => AnnotationType::Bookmark,
+        other => return Err(format!("unknown annotation type: {other}")),
+    };
+    state
+        .service
+        .add_annotation(
+            parse_id(&asset_id, "asset")?,
+            annotation_type,
+            page_number,
+            content,
+            None,
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+fn list_annotations(
+    state: tauri::State<'_, AppState>,
+    asset_id: String,
+) -> Result<Vec<Annotation>, String> {
+    state
+        .service
+        .list_annotations(parse_id(&asset_id, "asset")?)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn delete_annotation(
+    state: tauri::State<'_, AppState>,
+    annotation_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_annotation(parse_id(&annotation_id, "annotation")?)
+        .map_err(err)
+}
+
+#[tauri::command]
 fn save_progress(
     state: tauri::State<'_, AppState>,
     asset_id: String,
@@ -186,7 +312,15 @@ pub fn run() {
             import_bytes,
             open_work,
             get_progress,
-            save_progress
+            save_progress,
+            read_asset_bytes,
+            update_work_metadata,
+            get_library_item,
+            set_reading_status,
+            set_favorite,
+            add_annotation,
+            list_annotations,
+            delete_annotation
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -237,5 +371,52 @@ mod tests {
         .unwrap();
         assert!(again.duplicate);
         assert_eq!(bundles(&service, "").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn metadata_and_annotations_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let report = import_into(
+            &service,
+            "apuntes.pdf",
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".to_vec(),
+        )
+        .unwrap();
+        let work_id = bundles(&service, "").unwrap()[0].work.id;
+
+        // Same service calls the Tauri commands wrap (update_work_metadata /
+        // add_annotation), exercised here over a tempdir-backed service.
+        let renamed = service
+            .update_work_metadata(
+                work_id,
+                Some("Apuntes de clase".to_string()),
+                None,
+                None,
+                Some(2024),
+            )
+            .unwrap();
+        assert_eq!(renamed.work.title, "Apuntes de clase");
+        assert_eq!(renamed.work.publication_year, Some(2024));
+
+        let note = service
+            .add_annotation(
+                report.asset.id,
+                AnnotationType::Note,
+                Some(2),
+                Some("repasar el capítulo".to_string()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(note.annotation_type, AnnotationType::Note);
+        let notes = service.list_annotations(report.asset.id).unwrap();
+        assert_eq!(notes.len(), 1);
+        service.delete_annotation(note.id).unwrap();
+        assert!(
+            service
+                .list_annotations(report.asset.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

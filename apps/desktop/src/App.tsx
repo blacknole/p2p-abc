@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
+import Reader from "./Reader";
 
 // Wire types mirror the serde output of abc-domain (snake_case enums).
 interface Author {
@@ -16,6 +17,7 @@ interface Work {
   title: string;
   publication_year: number | null;
   work_type: string;
+  language: string | null;
 }
 
 interface WorkBundle {
@@ -35,6 +37,19 @@ interface ReadingProgress {
   percent: number | null;
 }
 
+interface LibraryItem {
+  reading_status: string;
+  is_favorite: boolean;
+  is_pinned: boolean;
+}
+
+interface Annotation {
+  id: string;
+  annotation_type: string;
+  page_number: number | null;
+  content: string | null;
+}
+
 interface ImportReport {
   duplicate: boolean;
   asset: DigitalAsset;
@@ -45,9 +60,26 @@ type LoadState =
   | { kind: "ready" }
   | { kind: "error"; message: string };
 
+function parseSavedPage(positionData: string): number {
+  try {
+    const parsed: unknown = JSON.parse(positionData);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "page" in parsed &&
+      typeof (parsed as { page: unknown }).page === "number"
+    ) {
+      return Math.max(1, (parsed as { page: number }).page);
+    }
+  } catch {
+    // Non-JSON legacy position data: start at page 1.
+  }
+  return 1;
+}
+
 /**
- * Minimal library screen (post-001b): list/search works, import a
- * PDF/EPUB picked in the UI, open a work and save reading progress.
+ * Minimal library screen: search/import/list works, edit core metadata,
+ * reading status/favorite, PDF reader with progress, and annotations.
  * Every backend call goes through a typed Tauri command backed by the
  * application/library services; there is no direct DB/filesystem access.
  */
@@ -55,11 +87,19 @@ function App() {
   const [works, setWorks] = useState<WorkBundle[]>([]);
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<WorkBundle | null>(null);
   const [assets, setAssets] = useState<DigitalAsset[]>([]);
-  const [page, setPage] = useState("1");
+  const [readerPage, setReaderPage] = useState(1);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [detailTitle, setDetailTitle] = useState("");
+  const [detailYear, setDetailYear] = useState("");
+  const [detailMsg, setDetailMsg] = useState<string | null>(null);
+  const [readingStatus, setReadingStatus] = useState("pending");
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [annType, setAnnType] = useState("note");
+  const [annContent, setAnnContent] = useState("");
 
   const refresh = useCallback(async (q: string) => {
     setLoad({ kind: "loading" });
@@ -76,20 +116,47 @@ function App() {
     void refresh("");
   }, [refresh]);
 
-  async function selectWork(workId: string) {
-    setSelectedId(workId);
-    setProgressMsg(null);
+  const loadAnnotations = useCallback(async (assetId: string) => {
     try {
-      await invoke("open_work", { workId });
-      const list = await invoke<DigitalAsset[]>("work_assets", { workId });
+      const list = await invoke<Annotation[]>("list_annotations", {
+        assetId,
+      });
+      setAnnotations(list);
+    } catch {
+      setAnnotations([]);
+    }
+  }, []);
+
+  async function selectWork(bundle: WorkBundle) {
+    setSelected(bundle);
+    setDetailTitle(bundle.work.title);
+    setDetailYear(
+      bundle.work.publication_year ? String(bundle.work.publication_year) : "",
+    );
+    setDetailMsg(null);
+    setProgressMsg(null);
+    setAnnotations([]);
+    try {
+      await invoke("open_work", { workId: bundle.work.id });
+      const item = await invoke<LibraryItem | null>("get_library_item", {
+        workId: bundle.work.id,
+      });
+      if (item) {
+        setReadingStatus(item.reading_status);
+        setIsFavorite(item.is_favorite);
+      }
+      const list = await invoke<DigitalAsset[]>("work_assets", {
+        workId: bundle.work.id,
+      });
       setAssets(list);
       if (list.length > 0) {
         const saved = await invoke<ReadingProgress | null>("get_progress", {
           assetId: list[0].id,
         });
-        setProgressMsg(
-          saved ? `Posición guardada: ${saved.position_data}` : null,
-        );
+        setReaderPage(saved ? parseSavedPage(saved.position_data) : 1);
+        await loadAnnotations(list[0].id);
+      } else {
+        setReaderPage(1);
       }
     } catch (error) {
       setProgressMsg(`Error: ${String(error)}`);
@@ -116,20 +183,92 @@ function App() {
     }
   }
 
+  async function saveMetadata() {
+    if (!selected) return;
+    setDetailMsg(null);
+    try {
+      const year = detailYear.trim() ? Number(detailYear) : null;
+      const updated = await invoke<WorkBundle>("update_work_metadata", {
+        workId: selected.work.id,
+        title: detailTitle,
+        subtitle: null,
+        abstractText: null,
+        publicationYear: year,
+      });
+      setSelected(updated);
+      setDetailMsg("Metadatos guardados.");
+      await refresh(query);
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function changeReadingStatus(status: string) {
+    if (!selected) return;
+    setReadingStatus(status);
+    try {
+      await invoke("set_reading_status", {
+        workId: selected.work.id,
+        status,
+      });
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function changeFavorite(value: boolean) {
+    if (!selected) return;
+    setIsFavorite(value);
+    try {
+      await invoke("set_favorite", { workId: selected.work.id, value });
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function addAnnotation() {
+    const asset = assets[0];
+    if (!asset) return;
+    try {
+      await invoke("add_annotation", {
+        assetId: asset.id,
+        annotationType: annType,
+        pageNumber: readerPage,
+        content: annContent.trim() ? annContent : null,
+      });
+      setAnnContent("");
+      await loadAnnotations(asset.id);
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function deleteAnnotation(id: string) {
+    const asset = assets[0];
+    try {
+      await invoke("delete_annotation", { annotationId: id });
+      if (asset) await loadAnnotations(asset.id);
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
   async function saveProgress() {
     const asset = assets[0];
     if (!asset) return;
     try {
       await invoke("save_progress", {
         assetId: asset.id,
-        positionData: JSON.stringify({ page: Number(page) || 1 }),
+        positionData: JSON.stringify({ page: readerPage }),
         percent: null,
       });
-      setProgressMsg(`Progreso guardado en la página ${page}.`);
+      setProgressMsg(`Posición guardada en la página ${readerPage}.`);
     } catch (error) {
       setProgressMsg(`Error: ${String(error)}`);
     }
   }
+
+  const asset = assets[0];
 
   return (
     <main className="container">
@@ -181,8 +320,8 @@ function App() {
             <li key={bundle.work.id}>
               <button
                 type="button"
-                className={bundle.work.id === selectedId ? "selected" : ""}
-                onClick={() => void selectWork(bundle.work.id)}
+                className={selected?.work.id === bundle.work.id ? "selected" : ""}
+                onClick={() => void selectWork(bundle)}
               >
                 <span className="title">{bundle.work.title}</span>{" "}
                 <span className="meta">
@@ -198,34 +337,120 @@ function App() {
         </ul>
       </section>
 
-      {selectedId && (
-        <section aria-label="Lectura">
-          <h2>Lectura</h2>
-          {assets.length === 0 ? (
-            <p>Esta obra no tiene archivos importados.</p>
-          ) : (
+      {selected && (
+        <section aria-label="Detalle de la obra">
+          <h2>{selected.work.title}</h2>
+
+          <div className="row">
+            <label>
+              Título
+              <input
+                type="text"
+                value={detailTitle}
+                onChange={(e) => setDetailTitle(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              Año
+              <input
+                type="number"
+                value={detailYear}
+                onChange={(e) => setDetailYear(e.currentTarget.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void saveMetadata()}>
+              Guardar metadatos
+            </button>
+          </div>
+
+          <div className="row">
+            <label>
+              Estado de lectura
+              <select
+                value={readingStatus}
+                onChange={(e) => void changeReadingStatus(e.currentTarget.value)}
+              >
+                <option value="pending">Pendiente</option>
+                <option value="reading">Leyendo</option>
+                <option value="read">Leído</option>
+                <option value="abandoned">Abandonado</option>
+              </select>
+            </label>
+            <label>
+              Favorito
+              <input
+                type="checkbox"
+                checked={isFavorite}
+                onChange={(e) => void changeFavorite(e.currentTarget.checked)}
+              />
+            </label>
+          </div>
+          {detailMsg && <p role="status">{detailMsg}</p>}
+
+          {asset ? (
             <>
               <p>
-                Archivo: {assets[0].format} · {assets[0].size_bytes} bytes · CID{" "}
-                {assets[0].cid.slice(0, 16)}…
+                Archivo: {asset.format} · {asset.size_bytes} bytes · CID{" "}
+                {asset.cid.slice(0, 16)}…
               </p>
+              <Reader
+                assetId={asset.id}
+                format={asset.format}
+                initialPage={readerPage}
+                onPageChange={setReaderPage}
+              />
               <div className="row">
-                <label>
-                  Página
-                  <input
-                    type="number"
-                    min="0"
-                    value={page}
-                    onChange={(e) => setPage(e.currentTarget.value)}
-                  />
-                </label>
                 <button type="button" onClick={() => void saveProgress()}>
-                  Guardar posición
+                  Guardar posición (página {readerPage})
                 </button>
               </div>
+              {progressMsg && <p role="status">{progressMsg}</p>}
+
+              <h3>Anotaciones</h3>
+              <div className="row">
+                <label>
+                  Tipo
+                  <select
+                    value={annType}
+                    onChange={(e) => setAnnType(e.currentTarget.value)}
+                  >
+                    <option value="note">Nota</option>
+                    <option value="highlight">Resaltado</option>
+                    <option value="bookmark">Marcador</option>
+                  </select>
+                </label>
+                <label>
+                  Texto
+                  <input
+                    type="text"
+                    value={annContent}
+                    onChange={(e) => setAnnContent(e.currentTarget.value)}
+                    placeholder="Contenido (opcional)"
+                  />
+                </label>
+                <button type="button" onClick={() => void addAnnotation()}>
+                  Añadir en página {readerPage}
+                </button>
+              </div>
+              <ul>
+                {annotations.map((ann) => (
+                  <li key={ann.id}>
+                    [{ann.annotation_type}]
+                    {ann.page_number !== null ? ` p.${ann.page_number}` : ""}{" "}
+                    {ann.content ?? ""}{" "}
+                    <button
+                      type="button"
+                      onClick={() => void deleteAnnotation(ann.id)}
+                    >
+                      Borrar
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </>
+          ) : (
+            <p>Esta obra no tiene archivos importados.</p>
           )}
-          {progressMsg && <p role="status">{progressMsg}</p>}
         </section>
       )}
     </main>

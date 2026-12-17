@@ -30,6 +30,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (desktop growth, 2026-12-17)
+
+- Shell commands for metadata editing, reading status/favorite,
+  annotations CRUD and asset byte reads; React detail panel plus a
+  provisional pdf.js PDF reader (page navigation tied to reading
+  progress; `pdfjs-dist` 6.5.438). ADR-013 remains *Proposed*; EPUB
+  rendering pending.
+
 ### Added (desktop library UI, 2026-12-17)
 
 - Shell library commands (`list_works`, `work_assets`, `import_bytes`,

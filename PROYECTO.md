@@ -36,8 +36,11 @@ sin incentivos financieros, sin nube obligatoria.
 
 ### Pendientes
 
-- TASK 007 — Reader (UI/motor; ADR-013) sobre progreso/anotaciones ya existentes
-- Edición de metadatos y UI de anotaciones en el shell (comandos de biblioteca ya cableados)
+- TASK 007 resto — lector EPUB, capa de texto/búsqueda; ADR-013 sigue
+  *Proposed* (lector PDF provisional con pdf.js ya funcional)
+- TASK 006 resto — extracción de metadatos en worker aislado (ADR-008)
+- Edición de metadatos, estado/favorito y anotaciones en el shell (17/12/2026)
+- Lector PDF provisional (pdf.js): navegación por páginas + progreso (17/12/2026)
 - CI de escritorio para macOS/Windows (Linux verificado; ADR-0016)
 - TASK 006 resto — extracción de metadatos en worker aislado (ADR-008)
 - TASK 008 resto — export de anotaciones y backup cifrado opcional

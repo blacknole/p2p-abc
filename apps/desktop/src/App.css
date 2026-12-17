@@ -65,3 +65,15 @@ button:disabled {
   opacity: 0.7;
   font-size: 0.9em;
 }
+
+select {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+}
+
+.reader canvas.page {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  background: #fff;
+}

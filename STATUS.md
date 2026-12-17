@@ -53,6 +53,14 @@ Next decisions: ADR-013 (PDF engine) before TASK 007 reader, and ADR-008
   (import → dedup → search → progress → BibTeX → verify). 23 tests total,
   fmt/clippy `-D warnings` clean.
 
+- [x] **Desktop growth: metadata/annotations/reader** (17/12/2026): shell
+  commands `update_work_metadata`, `get_library_item`,
+  `set_reading_status`, `set_favorite`, `add/read/delete` annotations and
+  `read_asset_bytes`; React detail panel (title/year edit, reading status,
+  favorite, annotation list/create/delete) and a provisional pdf.js PDF
+  reader (`pdfjs-dist` 6.5.438, npm-verified; ADR-013 remains *Proposed*)
+  with page navigation feeding reading progress. EPUB rendering pending.
+  Verified headless: frontend strict build, shell tests/clippy, app launch.
 - [x] **Desktop library UI (post-001b)** (17/12/2026): shell commands
   `list_works`/`search` via `list_works(query)`, `work_assets`,
   `import_bytes`, `open_work`, `get_progress`/`save_progress` backed by
@@ -76,10 +84,14 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- No document reader view yet (TASK 007, needs ADR-013); the shell shows
-  bibliographic/assets/progress only. Annotations have no UI yet. Import
-  does not extract metadata or parse documents (ADR-008 worker pending);
-  shell-imported titles come from file names.
+- PDF reader is provisional (pdf.js in webview, ADR-013 not accepted):
+  page navigation + progress only, no text layer/search/highlight
+  drawing; EPUB not rendered yet. A future PDFium engine would replace
+  only the viewer layer.
+- Import does not extract metadata or parse documents (ADR-008 worker
+  pending); shell-imported titles come from file names. Asset bytes are
+  fetched whole into the webview (`read_asset_bytes` as number[]) — fine
+  for typical PDFs, streaming/asset-protocol is future work.
 - Desktop CI verifies Linux only so far; macOS/Windows shell builds are
   unverified (no fake matrix).
 - If registering an imported asset fails after the object was stored, an
@@ -108,8 +120,9 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
-   progress/annotations, exposed through shell commands.
-2. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
-3. Verify macOS/Windows shell builds in CI; grow shell screens (metadata
-   editing, annotations UI) on top of existing service methods.
+1. Accept or replace ADR-013 (owner decision): the provisional pdf.js
+   reader works; PDFium would swap only the viewer layer.
+2. EPUB rendering for the reader; TASK 007 remainder (text search in doc,
+   highlight drawing tied to annotations).
+3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
+4. Verify macOS/Windows shell builds in CI.

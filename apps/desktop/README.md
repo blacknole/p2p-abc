@@ -5,13 +5,18 @@ talks only to Tauri commands, and commands delegate to the application
 layer (`abc-application`, later `abc-library` services) — never to SQLite
 or the filesystem directly (handbook §9).
 
-Current state: shell + minimal library screen. Commands: `ping`,
-`list_works` (optional search query), `work_assets`, `import_bytes`
-(PDF/EPUB picked in the UI; title from file name for now), `open_work`,
-`get_progress`, `save_progress`. The library lives under the OS app-data
-dir (`<app_data>/p2p-abc/library.sqlite` + `objects-store/`). Explicit
-loading/empty/error states throughout. The document reader (TASK 007)
-is still pending.
+Current state: shell + minimal library screen + provisional PDF reader.
+Commands: `ping`, `list_works` (optional search query), `work_assets`,
+`import_bytes` (PDF/EPUB picked in the UI; title from file name for now),
+`open_work`, `get_progress`, `save_progress`, `read_asset_bytes`,
+`update_work_metadata`, `get_library_item`, `set_reading_status`,
+`set_favorite`, `add_annotation`, `list_annotations`, `delete_annotation`.
+The library lives under the OS app-data dir
+(`<app_data>/p2p-abc/library.sqlite` + `objects-store/`). Explicit
+loading/empty/error states throughout. The PDF reader renders pages with
+pdf.js (`pdfjs-dist` 6.5.438; ADR-013 still *Proposed* — provisional
+engine, navigation + progress only, no text layer yet); EPUB rendering
+is pending.
 
 Versions are pinned in `package-lock.json` /
 `src-tauri/Cargo.lock` and recorded in `docs/ADR/0016-tauri-shell-versions.md`.
