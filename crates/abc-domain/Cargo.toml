@@ -2,10 +2,16 @@
 name = "abc-domain"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 description = "Domain model of P2P ABC: entities, value objects, identifiers and rules. No SQLite, Tauri, libp2p or filesystem dependencies."
 
 [dependencies]
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1,7 +1,9 @@
 # DATABASE
 
-Summary of handbook §11–§13. Migrations themselves land in TASK 003 under
-`database/migrations/`; there are none yet, by design.
+Summary of handbook §11–§13. Migrations live in `database/migrations/`
+(`0001_initial.sql` = §12 exact, `0002_work_merge_audit.sql` = additive
+reversible-merge snapshots, `0003_search_fts.sql` = FTS5 index), applied by
+`SqliteLibrary` with a `schema_migrations` version table.
 
 ## Conventions (§11)
 

@@ -18,9 +18,12 @@ sin incentivos financieros, sin nube obligatoria.
 - [x] **v0.0.1** — Milestone 0 / TASK 001: fundación del repositorio (17/12/2026)
   Workspace Rust con 4 crates esqueleto (domain, storage, library, application),
   docs + ADR-001…015 *Proposed*, CI fmt/clippy/test. Sin funcionalidad aún.
-- [ ] **v0.1.0** — Milestone 1: biblioteca local offline (TASK 002–008)
-  Modelo de dominio → SQLite/migraciones → servicios → búsqueda FTS5 →
-  importación PDF/EPUB → lector → exportación/backup.
+- [x] **v0.1.0** — Milestone 1 núcleo: biblioteca local offline (17/12/2026)
+  Dominio (TASK 002) → SQLite/migraciones 0001–0003 (TASK 003) → servicios
+  (TASK 004) → búsqueda FTS5 (TASK 005) → importación PDF/EPUB por magic
+  bytes con CIDv1 (TASK 006 core) → export JSON/BibTeX/RIS + backup
+  (TASK 008 parcial). Ejemplo ejecutable `minimal_library`; 23 tests.
+  Pendiente: shell Tauri (001b), lector UI (007), extracción en worker (ADR-008).
 - [ ] **v0.2.0** — Milestone 2–3: lector endurecido, manifiestos y content blocks
 - [ ] **v0.3.0** — Milestone 4–5: red P2P (libp2p) y catálogo distribuido
 - [ ] **v0.4.0** — Milestones 6–7: motor de preservación y colecciones comunitarias
@@ -33,15 +36,14 @@ sin incentivos financieros, sin nube obligatoria.
 
 ### Pendientes
 
-- TASK 002 — Domain Model (`abc-domain`)
 - TASK 001b — Desktop shell Tauri 2 + React/TS (versiones a verificar)
-- TASK 003 — Database and Migrations (SQLite, handbook §12)
-- TASK 004 — Local Library services
-- TASK 005 — Search (FTS5)
-- TASK 006 — Document Import (PDF/EPUB, CIDv1)
-- TASK 007 — Reader · TASK 008 — Export and Backup
+- TASK 007 — Reader (UI/motor; ADR-013) sobre progreso/anotaciones ya existentes
+- TASK 006 resto — extracción de metadatos en worker aislado (ADR-008)
+- TASK 008 resto — export de anotaciones y backup cifrado opcional
 - Decidir licencia (ADR-011) y crear repo remoto en GitHub
 
 ### Hechas
 
 - TASK 001 — Repository Foundation (17/12/2026)
+- TASK 002 — Domain Model · TASK 003 — Migrations+SQLite · TASK 004 — Library services
+- TASK 005 — Search · TASK 006 core — Import · TASK 008 parcial — Export/Backup (17/12/2026)

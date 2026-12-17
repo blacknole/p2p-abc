@@ -11,7 +11,10 @@ Conventions (handbook §11, AGENTS.md §8):
 - Each migration ships with a test from the previous schema
   (init-from-empty and seeded-data cases).
 
-**No migrations exist yet.** TASK 003 creates `0001_…` with the exact §12
-schema (including `identifiers` owner CHECK + partial unique indexes,
-`storage_object_classes`, `work_merges`, tags, `reading_progress`) and the
-migration runner with its version table.
+Current migrations (TASK 003, applied by `SqliteLibrary` in order):
+
+- `0001_initial.sql` — exact handbook §12 schema.
+- `0002_work_merge_audit.sql` — additive snapshot tables
+  (`work_merge_manifestations`, `work_merge_identifiers`) that make work
+  merges precisely reversible (C5); alters no §12 table.
+- `0003_search_fts.sql` — FTS5 `works_fts` derived index (TASK 005).

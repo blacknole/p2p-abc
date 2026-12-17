@@ -1,9 +1,8 @@
 # P2P Academic & Book Commons (P2P ABC) — workspace root.
 # Reference: MASTER_PROJECT_HANDBOOK.md v1.1.0, section 8 (modules) and section 10 (repository layout).
 # Only the crates needed for Milestone 1 exist. Crates for later milestones are
-# created at their milestone (AGENTS.md §18: no speculative abstractions).
-# External dependencies are added per task, verified against the registry at that
-# moment, and recorded (AGENTS.md §5). TASK 001 intentionally has none.
+# created at their milestone (AGENTS.md, section 18: no speculative abstractions).
+# Dependency versions verified against crates.io on 2026-12-17 (AGENTS.md section 5).
 
 [workspace]
 resolver = "2"
@@ -18,7 +17,6 @@ members = [
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.100.1"
-publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -27,4 +25,16 @@ unsafe_code = "forbid"
 all = "deny"
 
 [workspace.dependencies]
-# Populated task by task with registry-verified versions (see STATUS.md / CHANGELOG.md).
+abc-domain = { path = "crates/abc-domain" }
+abc-application = { path = "crates/abc-application" }
+abc-storage = { path = "crates/abc-storage" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
+sha2 = "0.11.3"
+cid = "0.11.4"
+multihash = "0.19.5"
+
+tempfile = "3.27.0"
