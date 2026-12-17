@@ -5,9 +5,9 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestone 1 core done (TASK 002–006, 008 partial).** Next by plan:
-TASK 001b (Tauri desktop shell) and TASK 007 (reader UI/engine, needs
-ADR-013). TASK 001 (Repository Foundation) is complete.
+**TASK 001b done; Milestone 1 core done (TASK 002–006, 008 partial).**
+Next decisions: ADR-013 (PDF engine) before TASK 007 reader, and ADR-008
+(sandbox model) before TASK 006 remainder (metadata extraction).
 
 ## Completed
 
@@ -53,15 +53,28 @@ ADR-013). TASK 001 (Repository Foundation) is complete.
   (import → dedup → search → progress → BibTeX → verify). 23 tests total,
   fmt/clippy `-D warnings` clean.
 
+- [x] **TASK 001b — Desktop shell** (17/12/2026): Tauri 2 + React 19 +
+  TypeScript strict + Vite 8 in `apps/desktop` (own package, excluded from
+  the root workspace), one `ping` command resolving in
+  `abc_application::ping()` with explicit UI states. Frontend builds
+  (`npm run build`), shell builds (`cargo build`), app launched and stayed
+  up on DISPLAY :0. CI gained a Linux desktop job; macOS/Windows jobs are
+  pending verification on those runners. Versions recorded in ADR-0016
+  (tauri crate 2.13.1, @tauri-apps/api 2.13.0, react 19.3.1, vite 8.4.4,
+  typescript 6.0.3, node v24.22.1 — all registry-verified 17/12/2026).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- No reader UI and no Tauri shell yet (TASK 001b/007); progress/annotations
-  exist at service level only. Import does not extract metadata or parse
-  documents (ADR-008 worker pending).
+- No reader UI yet (TASK 007, needs ADR-013); the Tauri shell (TASK 001b)
+  has only the `ping` proof command. Progress/annotations exist at service
+  level only. Import does not extract metadata or parse documents
+  (ADR-008 worker pending).
+- Desktop CI verifies Linux only so far; macOS/Windows shell builds are
+  unverified (no fake matrix).
 - If registering an imported asset fails after the object was stored, an
   orphan object file may remain in the store (harmless, unreferenced;
   garbage collection belongs to a later milestone).
@@ -88,10 +101,8 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command.
-   Versions verified 17/12/2026: tauri crate 2.13.1, create-tauri-app 4.7.5,
-   node v24.22.1. Pending: `libwebkit2gtk-4.1-dev` (+ gtk/libsoup/rsvg dev
-   packages) not yet installed on this PC.
-2. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
-   progress/annotations.
-3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
+1. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
+   progress/annotations, exposed through shell commands.
+2. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
+3. Wire real library commands into the shell (works/assets/search) once the
+   reader screens need them; verify macOS/Windows shell builds in CI.

@@ -30,8 +30,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (TASK 001b, 2026-12-17)
+
+- Tauri 2 + React 19 + TypeScript (strict) + Vite 8 desktop shell in
+  `apps/desktop/` with a proven `ping` application command
+  (`abc_application::ping()`), explicit UI states, Linux CI build job,
+  and versions recorded in ADR-0016.
+
 ### Deferred
 
-- TASK 001b: Tauri 2 + React/TypeScript desktop shell (`apps/desktop/`).
+- TASK 007 reader UI/engine (needs ADR-013); macOS/Windows shell CI jobs
+  (pending verification on those runners).
 - TASK 007 reader UI/engine; ADR-008 sandboxed metadata extraction;
   annotation export and encrypted backup (TASK 008 remainder).

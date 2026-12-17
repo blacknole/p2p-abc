@@ -12,6 +12,9 @@ members = [
     "crates/abc-library",
     "crates/abc-application",
 ]
+# The Tauri shell is its own package (depends on the crates above by path);
+# it is built by npm/tauri, not by the root workspace.
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

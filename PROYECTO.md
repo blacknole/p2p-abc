@@ -36,8 +36,9 @@ sin incentivos financieros, sin nube obligatoria.
 
 ### Pendientes
 
-- TASK 001b — Desktop shell Tauri 2 + React/TS (versiones a verificar)
 - TASK 007 — Reader (UI/motor; ADR-013) sobre progreso/anotaciones ya existentes
+- Comandos reales de biblioteca en el shell Tauri (001b hecho: solo `ping`)
+- CI de escritorio para macOS/Windows (Linux verificado; ADR-0016)
 - TASK 006 resto — extracción de metadatos en worker aislado (ADR-008)
 - TASK 008 resto — export de anotaciones y backup cifrado opcional
 - Decidir licencia (ADR-011) y pasar el repo a público
@@ -49,3 +50,5 @@ sin incentivos financieros, sin nube obligatoria.
 - TASK 001 — Repository Foundation (17/12/2026)
 - TASK 002 — Domain Model · TASK 003 — Migrations+SQLite · TASK 004 — Library services
 - TASK 005 — Search · TASK 006 core — Import · TASK 008 parcial — Export/Backup (17/12/2026)
+- TASK 001b — Shell Tauri 2 + React/TS con comando `ping` probado: frontend
+  compila, la app arranca, CI Linux (17/12/2026; ADR-0016)

@@ -60,6 +60,21 @@ impl std::error::Error for PortError {}
 
 pub type PortResult<T> = Result<T, PortError>;
 
+/// Liveness probe of the application layer (TASK 001b).
+/// The desktop shell exposes it as the Tauri `ping` command, proving the
+/// frontend → application-command path before any UI feature exists.
+pub fn ping() -> &'static str {
+    "pong"
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ping_answers_pong() {
+        assert_eq!(super::ping(), "pong");
+    }
+}
+
 impl From<DomainError> for PortError {
     fn from(error: DomainError) -> Self {
         Self::Invalid(error.to_string())

@@ -27,3 +27,35 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+  # TASK 001b: desktop shell builds on Linux. macOS/Windows jobs are added
+  # once verified on those runners (see STATUS.md) — no unverified CI.
+  desktop:
+    name: desktop shell (linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Frontend build (tsc strict + vite)
+        working-directory: apps/desktop
+        run: npm run build
+
+      - name: Desktop shell build (debug)
+        run: cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml
