@@ -30,6 +30,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (desktop library UI, 2026-12-17)
+
+- Shell library commands (`list_works`, `work_assets`, `import_bytes`,
+  `open_work`, `get_progress`, `save_progress`) backed by SQLite + CID
+  object store in the app-data dir, plus a minimal React library screen
+  (search, import, works list, reading progress). Document rendering
+  (reader) still pending TASK 007/ADR-013.
+
 ### Added (TASK 001b, 2026-12-17)
 
 - Tauri 2 + React 19 + TypeScript (strict) + Vite 8 desktop shell in

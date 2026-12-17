@@ -5,9 +5,13 @@ talks only to Tauri commands, and commands delegate to the application
 layer (`abc-application`, later `abc-library` services) — never to SQLite
 or the filesystem directly (handbook §9).
 
-Current state: **shell only**. One command exists — `ping` — proving the
-frontend → application-command path, with explicit idle/loading/error UI
-states. Library screens arrive with the reader milestone (TASK 007).
+Current state: shell + minimal library screen. Commands: `ping`,
+`list_works` (optional search query), `work_assets`, `import_bytes`
+(PDF/EPUB picked in the UI; title from file name for now), `open_work`,
+`get_progress`, `save_progress`. The library lives under the OS app-data
+dir (`<app_data>/p2p-abc/library.sqlite` + `objects-store/`). Explicit
+loading/empty/error states throughout. The document reader (TASK 007)
+is still pending.
 
 Versions are pinned in `package-lock.json` /
 `src-tauri/Cargo.lock` and recorded in `docs/ADR/0016-tauri-shell-versions.md`.

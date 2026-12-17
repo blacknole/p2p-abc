@@ -1,9 +1,34 @@
 .container {
-  max-width: 36rem;
+  max-width: 44rem;
   margin: 2rem auto;
   padding: 0 1rem;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
+}
+
+.subtitle {
+  opacity: 0.75;
+  margin-top: -0.5rem;
+}
+
+.row {
+  display: flex;
+  gap: 0.75rem;
+  align-items: end;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+}
+
+input {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
 }
 
 button {
@@ -15,4 +40,28 @@ button {
 button:disabled {
   cursor: wait;
   opacity: 0.7;
+}
+
+.works {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.works button {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+}
+
+.works button.selected {
+  outline: 2px solid currentColor;
+}
+
+.works .meta {
+  opacity: 0.7;
+  font-size: 0.9em;
 }

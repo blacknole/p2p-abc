@@ -53,6 +53,13 @@ Next decisions: ADR-013 (PDF engine) before TASK 007 reader, and ADR-008
   (import → dedup → search → progress → BibTeX → verify). 23 tests total,
   fmt/clippy `-D warnings` clean.
 
+- [x] **Desktop library UI (post-001b)** (17/12/2026): shell commands
+  `list_works`/`search` via `list_works(query)`, `work_assets`,
+  `import_bytes`, `open_work`, `get_progress`/`save_progress` backed by
+  `LibraryService` over SQLite+object store in the app-data dir; minimal
+  React screen (search, import picker, works list, reading progress) with
+  explicit states. Shell unit test covers import→list→search→progress.
+  Imported work titles come from file names until metadata editing exists.
 - [x] **TASK 001b — Desktop shell** (17/12/2026): Tauri 2 + React 19 +
   TypeScript strict + Vite 8 in `apps/desktop` (own package, excluded from
   the root workspace), one `ping` command resolving in
@@ -69,10 +76,10 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- No reader UI yet (TASK 007, needs ADR-013); the Tauri shell (TASK 001b)
-  has only the `ping` proof command. Progress/annotations exist at service
-  level only. Import does not extract metadata or parse documents
-  (ADR-008 worker pending).
+- No document reader view yet (TASK 007, needs ADR-013); the shell shows
+  bibliographic/assets/progress only. Annotations have no UI yet. Import
+  does not extract metadata or parse documents (ADR-008 worker pending);
+  shell-imported titles come from file names.
 - Desktop CI verifies Linux only so far; macOS/Windows shell builds are
   unverified (no fake matrix).
 - If registering an imported asset fails after the object was stored, an
@@ -104,5 +111,5 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 1. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
    progress/annotations, exposed through shell commands.
 2. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
-3. Wire real library commands into the shell (works/assets/search) once the
-   reader screens need them; verify macOS/Windows shell builds in CI.
+3. Verify macOS/Windows shell builds in CI; grow shell screens (metadata
+   editing, annotations UI) on top of existing service methods.
