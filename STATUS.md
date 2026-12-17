@@ -69,8 +69,14 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - The in-memory adapter does not enforce DB foreign keys (service layer
   guards the main paths); SQLite is the correctness reference.
 - No `LICENSE` file: licence choice is pending ADR-011.
-- No git remote yet: repository initialised locally; create the private
-  GitHub repo and add `origin` before the first push of `agente/*` branches.
+- GitHub repo created 17/12/2026: `blacknole/p2p-abc` (private until the
+  licence ADR-011 is decided). `main` = TASK 001 foundation commit;
+  `agente/repository-foundation` and `agente/minimal-local-library` pushed.
+- Two-node test topology verified 17/12/2026 (see `docs/NETWORK.md`):
+  PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
+  (~70 ms via DERP Madrid while on different networks); a demo library
+  copied to `/volume1/docker/p2p-abc-test/library-v1` on the NAS verified
+  there (SQLite integrity + object hash). NAS has no git/rustc yet.
 
 ## Decisions pending (ADR — all currently *Proposed*)
 
@@ -82,8 +88,10 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command
-   (verify current versions first, record in ADR).
+1. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command.
+   Versions verified 17/12/2026: tauri crate 2.13.1, create-tauri-app 4.7.5,
+   node v24.22.1. Pending: `libwebkit2gtk-4.1-dev` (+ gtk/libsoup/rsvg dev
+   packages) not yet installed on this PC.
 2. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
    progress/annotations.
 3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).

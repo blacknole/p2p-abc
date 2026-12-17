@@ -40,7 +40,9 @@ sin incentivos financieros, sin nube obligatoria.
 - TASK 007 — Reader (UI/motor; ADR-013) sobre progreso/anotaciones ya existentes
 - TASK 006 resto — extracción de metadatos en worker aislado (ADR-008)
 - TASK 008 resto — export de anotaciones y backup cifrado opcional
-- Decidir licencia (ADR-011) y crear repo remoto en GitHub
+- Decidir licencia (ADR-011) y pasar el repo a público
+  (repo creado: `blacknole/p2p-abc` privado, ramas subidas 17/12/2026;
+  topología de pruebas PC↔NAS por Tailscale verificada)
 
 ### Hechas
 
