@@ -10,21 +10,30 @@ use abc_storage::{FileObjectStore, SqliteLibrary};
 use std::path::PathBuf;
 
 fn ensure_inspector_built() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new(env!("CARGO"))
-        .current_dir(&root)
-        .args(["build", "-p", "pdf-inspector"])
-        .status()
-        .expect("spawn cargo build for pdf-inspector");
-    assert!(status.success(), "pdf-inspector must build for this test");
-    #[cfg(windows)]
-    let exe_name = "pdf-inspector.exe";
-    #[cfg(not(windows))]
-    let exe_name = "pdf-inspector";
-    let bin = root.join("target/debug").join(exe_name);
-    assert!(bin.is_file(), "worker binary missing at {bin:?}");
-    std::env::set_var("PDF_INSPECTOR_PATH", &bin);
-    bin
+    // Build once per test process: tests run in parallel, and
+    // concurrent `cargo build` invocations relink the worker binary
+    // while another test may be spawning it (observed on macOS CI:
+    // spawn failure -> "pdf normalization worker failed").
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let status = std::process::Command::new(env!("CARGO"))
+                .current_dir(&root)
+                .args(["build", "-p", "pdf-inspector"])
+                .status()
+                .expect("spawn cargo build for pdf-inspector");
+            assert!(status.success(), "pdf-inspector must build for this test");
+            #[cfg(windows)]
+            let exe_name = "pdf-inspector.exe";
+            #[cfg(not(windows))]
+            let exe_name = "pdf-inspector";
+            let bin = root.join("target/debug").join(exe_name);
+            assert!(bin.is_file(), "worker binary missing at {bin:?}");
+            std::env::set_var("PDF_INSPECTOR_PATH", &bin);
+            bin
+        })
+        .clone()
 }
 
 /// One-page PDF with a long *uncompressed* content stream, so the
