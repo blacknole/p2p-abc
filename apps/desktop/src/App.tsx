@@ -808,6 +808,10 @@ function App() {
                 Archivo: {asset.format} · {asset.size_bytes} bytes · CID{" "}
                 {asset.cid.slice(0, 16)}…
               </p>
+              <p className="meta">
+                Distribución en la red: siempre activada (política de
+                circulación libre del propietario).
+              </p>
               <div className="row">
                 <button type="button" onClick={() => void createManifest()}>
                   Crear manifiesto firmado

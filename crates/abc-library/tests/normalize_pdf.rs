@@ -124,8 +124,8 @@ fn normalize_pdf_creates_processed_asset_preserving_original() {
         })
         .unwrap();
     let source = outcome.asset().clone();
-    // Consent must NOT be inherited by the normalized asset.
-    service.set_distribution_consent(source.id, true).unwrap();
+    // Consent is presumed (free-distribution policy), so source and
+    // normalized assets both carry distribution_consent = true.
 
     let report = service.normalize_pdf_asset(source.id).unwrap();
     assert_ne!(report.asset_id, source.id);
@@ -144,8 +144,8 @@ fn normalize_pdf_creates_processed_asset_preserving_original() {
     assert_eq!(normalized.format, AssetFormat::Pdf);
     assert_eq!(normalized.processing_status, ProcessingStatus::Processed);
     assert!(
-        !normalized.distribution_consent,
-        "consent is never inherited"
+        normalized.distribution_consent,
+        "consent is presumed for normalized assets too"
     );
     assert_eq!(
         normalized.original_hash.as_deref(),

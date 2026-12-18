@@ -26,8 +26,11 @@ layers added only after the local foundation passes its acceptance tests
 - Work ≠ Manifestation ≠ Digital asset ≠ Content block. Identifiers belong to
   a Work **or** a Manifestation, never both (ADR-015). Editions are never
   auto-merged because titles look similar.
-- Privacy by default: `unknown` rights never permit distribution; nothing is
-  auto-published or auto-shared; no telemetry, no blockchain, no financial incentives.
+- Free circulation by owner policy (ADR-012 addendum 18/12/2026):
+  distribution consent is presumed always and the network does not gate
+  announcement/serving on rights declarations — scientific information
+  is meant to flow freely between nodes; no telemetry, no blockchain,
+  no financial incentives, no mandatory accounts or central servers.
 
 ## Repository layout
 

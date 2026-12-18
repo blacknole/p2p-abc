@@ -3,11 +3,14 @@
 //!
 //! Trust model (handbook §15–§18, AGENTS.md §11): peer messages are
 //! validated by `abc-protocol`, manifest envelopes must pass signature
-//! verification before entering the catalog, assets are served only
-//! when `distribution_consent = 1` **and** the manifestation rights
-//! permit distribution, and received bytes must hash back to the CID
-//! (and block digests) before storage. Bootstrap addresses are runtime
-//! configuration (tests use Tailscale IPs) — never hardcoded here.
+//! verification before entering the catalog, and received bytes must
+//! hash back to the CID (and block digests) before storage.
+//! Distribution policy (owner decision, ADR-012 addendum 18/12/2026,
+//! overriding handbook §27): distribution consent is **presumed
+//! always** and announcement/serving do not gate on consent or on the
+//! manifestation rights declaration (kept as provenance metadata);
+//! every held asset is announced and served. Bootstrap addresses are
+//! runtime configuration (tests use Tailscale IPs) — never hardcoded.
 
 // The NetworkBehaviour derive emits unreachable handler arms for this
 // behaviour composition; scoped to this module only.
@@ -435,7 +438,9 @@ struct PendingFetch {
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
-/// Manifests of locally distributable assets (consent + permitting rights).
+/// Manifests of all locally held assets. Under the free-distribution
+/// policy (ADR-012 addendum) there is no consent/rights gate:
+/// every asset is announced and provided.
 fn local_envelopes(service: &Service, identity: &LocalIdentity) -> Vec<ManifestEnvelope> {
     let mut envelopes = Vec::new();
     let works = match service.list_works() {
@@ -448,9 +453,6 @@ fn local_envelopes(service: &Service, identity: &LocalIdentity) -> Vec<ManifestE
             Err(_) => continue,
         };
         for manifestation in manifestations {
-            if !manifestation.rights_status.permits_distribution() {
-                continue;
-            }
             let assets = match service
                 .store()
                 .list_assets_for_manifestation(&manifestation.id)
@@ -459,9 +461,6 @@ fn local_envelopes(service: &Service, identity: &LocalIdentity) -> Vec<ManifestE
                 Err(_) => continue,
             };
             for asset in assets {
-                if !asset.distribution_consent {
-                    continue;
-                }
                 if let Ok(envelope) =
                     service.create_signed_manifest(identity, bundle.work.id, asset.id)
                 {
@@ -527,7 +526,10 @@ fn register_fetched(
         original_filename: None,
         original_hash: Some(sha256_hex(data)),
         processing_status: ProcessingStatus::Imported,
-        distribution_consent: false,
+        // Presumed consent (ADR-012 addendum): received copies are
+        // themselves announced/served, so preservation replicas help
+        // availability instead of being dead ends.
+        distribution_consent: true,
         created_at: now,
     };
     let object = StorageObject {
@@ -1210,16 +1212,9 @@ fn handle_transfer_request(service: &Service, request: TransferRequest) -> Trans
         Ok(Some(asset)) => asset,
         _ => return TransferResponse::error("asset not available"),
     };
-    if !asset.distribution_consent {
-        return TransferResponse::error("asset not available for distribution");
-    }
-    let manifestation = match service.store().get_manifestation(&asset.manifestation_id) {
-        Ok(Some(manifestation)) => manifestation,
-        _ => return TransferResponse::error("asset not available"),
-    };
-    if !manifestation.rights_status.permits_distribution() {
-        return TransferResponse::error("asset not available for distribution");
-    }
+    // Free-distribution policy (ADR-012 addendum): any held asset is
+    // served. Integrity is still enforced receiver-side (CID/block
+    // verification before storage); availability is the only gate.
     match service.objects().read(&asset.cid) {
         Ok(data) => TransferResponse::asset(&asset.cid, data),
         Err(_) => TransferResponse::error("asset bytes unavailable"),

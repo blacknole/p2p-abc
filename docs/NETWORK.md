@@ -75,11 +75,10 @@ table with listen addresses learned via Identify (inbound connections
 arrive from ephemeral ports). Provider records are republished on an
 optional interval (`kad_republish_interval_secs` /
 `P2P_ABC_KAD_REPUBLISH_SECS`) plus at startup and on each new
-connection. Preserved copies without distribution consent are
-intentionally **not** announced/provided: coordination between
-preservation nodes happens through catalog observations of
-distributable assets and DHT provider discovery, never by advertising
-copies the transfer handler would refuse to serve.
+connection. **Update (ADR-012 addendum, 18/12/2026):** by explicit
+owner decision there are no distribution gates — every held asset is
+announced/provided/served regardless of consent or rights declaration,
+and received/preserved copies are themselves distributable.
 
 **Post-PR#7 real PC↔NAS re-verification 2026-12-18** (release musl
 `node_demo2` on NAS `/volume1/docker/p2p-abc-test/`, fresh data dirs,

@@ -62,7 +62,8 @@ fn minimal_library_flow() {
     let asset = outcome.asset().clone();
     assert_eq!(asset.format, AssetFormat::Pdf);
     assert!(asset.cid.as_str().starts_with('b'));
-    assert!(!asset.distribution_consent);
+    // Owner policy (ADR-012 addendum): consent is presumed on import.
+    assert!(asset.distribution_consent);
     assert_eq!(asset.size_bytes, MINIMAL_PDF.len() as u64);
 
     let manifestations = service

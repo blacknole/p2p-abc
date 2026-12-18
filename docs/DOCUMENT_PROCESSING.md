@@ -27,17 +27,20 @@ Import → Identify Format → Inspect → Sandboxed Processing → Rebuild/Norm
   Implemented as an explicit action (`normalize_pdf_asset`, shell
   button “Normalizar PDF”): the rebuilt bytes are validated by
   re-inspection (same page count) and stored as a **new** asset under
-  the same manifestation (`Processed`, new CID, consent reset to
-  false, `original_hash` = earliest original hash); the source asset
+  the same manifestation (`Processed`, new CID, presumed consent,
+  `original_hash` = earliest original hash); the source asset
   is untouched. Repeated calls are idempotent (deduped by
   `original_hash` + `Processed` status).
 - Nothing enters permanent storage before validation. Imported assets
-  default to `rights_status = unknown`, `distribution_consent = 0`.
+  default to `rights_status = unknown`, `distribution_consent = 1`
+  (presumed, ADR-012 addendum).
 
-## Rights (ADR-012)
+## Rights (ADR-012 + addendum 2026-12-18)
 
 `private, public_domain, open_license, authorized_distribution, unknown,
-restricted`. `unknown` is never permission. Publishing requires explicit
-`distribution_consent = 1` **and** a permitting `rights_status`. Private
-storage ≠ public distribution. The system records declarations; it does not
-determine licences.
+restricted` are recorded as provenance metadata. By explicit owner
+decision the network layer does **not** gate announcement/serving on
+consent or rights: circulation of scientific information is presumed
+permitted, and legal responsibility for each distributed copy rests
+with its distributor. (This diverges from handbook §27; ADR-012's
+addendum is the governing record.)

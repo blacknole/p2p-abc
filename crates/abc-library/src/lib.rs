@@ -626,7 +626,12 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     /// limits, hashes (original + CID), stores atomically in the object
     /// store, and only then registers work/manifestation/asset rows.
     /// Imported assets always start as `rights_status = unknown` unless the
-    /// caller declares otherwise, and `distribution_consent = false`.
+    /// caller declares otherwise. `distribution_consent` is `true`:
+    /// by explicit owner policy (ADR-012 addendum, 18/12/2026) consent
+    /// is presumed for every asset — free circulation of scientific
+    /// information is the point of the commons; the network layer no
+    /// longer gates announcement/serving on consent or rights (the
+    /// rights declaration remains as provenance metadata).
     pub fn import_document(&self, request: ImportRequest) -> ServiceResult<ImportOutcome> {
         if request.data.len() > MAX_IMPORT_BYTES {
             return Err(ServiceError::TooLarge {
@@ -696,7 +701,7 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             original_filename: Some(request.original_filename),
             original_hash: Some(original_hash),
             processing_status: ProcessingStatus::Imported,
-            distribution_consent: false,
+            distribution_consent: true,
             created_at: now,
         };
         let object = StorageObject {
@@ -725,7 +730,7 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     /// with the same page count) before anything is stored. The
     /// normalized bytes become a **new** asset under the same
     /// manifestation (`ProcessingStatus::Processed`, fresh CID,
-    /// `distribution_consent = false` — consent is never inherited);
+    /// `distribution_consent = true` per the presumed-consent policy);
     /// its `original_hash` preserves the earliest original file hash
     /// (the source asset's own `original_hash` if it already had one,
     /// otherwise the SHA-256 of the source bytes). The source asset
@@ -826,7 +831,9 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             original_filename: source.original_filename.clone(),
             original_hash: Some(original_hash.clone()),
             processing_status: ProcessingStatus::Processed,
-            distribution_consent: false,
+            // Presumed consent (ADR-012 addendum): normalized assets are
+            // distributable exactly like their source.
+            distribution_consent: true,
             created_at: now,
         };
         let object = StorageObject {
