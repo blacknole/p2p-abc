@@ -16,6 +16,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - No external Rust dependencies yet (added per task, registry-verified).
   Toolchain pinned and verified: Rust 1.100.1 (`rust-toolchain.toml`).
 
+### Added (Milestone 1 core, 2026-12-17)
+
+- **TASK 002**: `abc-domain` — entities, typed UUID-v7 IDs, identifier
+  normalisation/validation (DOI, ISBN, ISSN, ORCID checksums), rights gates.
+- **TASK 003**: SQLite migrations `0001_initial` (handbook §12), `0002`
+  merge-audit snapshots, `0003` FTS5; `SqliteLibrary`/`InMemoryLibrary`
+  repository adapters; content-addressed file/in-memory object stores.
+- **TASK 004/005**: library services (works, manifestations, collections,
+  tags, progress, annotations, merges) and offline FTS5 search with filters.
+- **TASK 006 (core)**: PDF/EPUB import by magic bytes, SHA-256 + CIDv1,
+  atomic verified storage, CID duplicate detection.
+- **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
+- Runnable example: `cargo run --example minimal_library -p abc-library`.
+
 ### Deferred
 
 - TASK 001b: Tauri 2 + React/TypeScript desktop shell (`apps/desktop/`).
+- TASK 007 reader UI/engine; ADR-008 sandboxed metadata extraction;
+  annotation export and encrypted backup (TASK 008 remainder).

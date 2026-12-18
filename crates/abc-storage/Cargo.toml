@@ -2,10 +2,20 @@
 name = "abc-storage"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
-description = "Content-addressed object storage ports and adapters of P2P ABC: objects, quotas, integrity, recovery."
+description = "Infrastructure adapters of P2P ABC: SQLite repositories, migrations and the content-addressed file object store."
 
 [dependencies]
+abc-domain.workspace = true
+abc-application.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+cid.workspace = true
+multihash.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

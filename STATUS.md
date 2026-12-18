@@ -5,9 +5,9 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**TASK 002 — Domain Model** (`abc-domain`): next, not started.
-TASK 001 (Repository Foundation) is complete; TASK 001b (Tauri desktop shell)
-is deferred until registry/desktop verification is available.
+**Milestone 1 core done (TASK 002–006, 008 partial).** Next by plan:
+TASK 001b (Tauri desktop shell) and TASK 007 (reader UI/engine, needs
+ADR-013). TASK 001 (Repository Foundation) is complete.
 
 ## Completed
 
@@ -21,17 +21,62 @@ is deferred until registry/desktop verification is available.
   `rust-toolchain.toml` (verified via rustup on install, 17/12/2026).
   Verified with `cargo fmt --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` — all clean.
+- [x] **TASK 002 — Domain Model** (17/12/2026): `abc-domain` with typed UUID-v7
+  IDs, Work/Author/Manifestation/Identifier (owner = Work or Manifestation,
+  ADR-015)/DigitalAsset/ContentBlock type, Collection/Tag/Annotation, value
+  objects (DOI/ISBN-10/13/ISSN/ORCID/arXiv normalisation + checksums, BCP 47
+  light validation, rights gates). 13 unit tests.
+- [x] **TASK 003 — Database and Migrations** (17/12/2026): migrations
+  `0001_initial.sql` (handbook §12 exact), `0002_work_merge_audit.sql`
+  (additive snapshot tables making merges reversible, C5),
+  `0003_search_fts.sql`; runner with `schema_migrations`; `SqliteLibrary`
+  and `InMemoryLibrary` adapters of `abc-application` ports; file and
+  in-memory content-addressed object stores (CIDv1 via `cid` crate).
+  5 storage integration tests (init-from-empty, FK rejection, two-ISBN
+  editions, backup/restore).
+- [x] **TASK 004 — Local Library services** (17/12/2026): create work with
+  authors/identifiers, manifestations, duplicate candidates (never merged),
+  reading status/favorites/pins, collections, tags, progress, annotations,
+  explicit merge/unmerge.
+- [x] **TASK 005 — Search** (17/12/2026): SQLite FTS5 over
+  title/subtitle/abstract/authors with bm25 ranking, language/year/type
+  filters, full index rebuild; in-memory substring equivalent.
+- [x] **TASK 006 — Document Import (core)** (17/12/2026): magic-byte format
+  identification (PDF/EPUB), 100 MiB limit, SHA-256 `original_hash`, CIDv1
+  object store with atomic temp-write + verify-before-publish, duplicate
+  detection by CID, safe defaults (`unknown` rights, no consent).
+  **Not done:** metadata extraction and sandboxed parsing (ADR-008 worker).
+- [~] **TASK 008 — Export and Backup (partial)** (17/12/2026): per-work JSON
+  export + re-import, BibTeX and RIS export, SQLite online backup/restore.
+  **Not done:** annotation export, optional encrypted backup.
+- Runnable proof: `cargo run --example minimal_library -p abc-library`
+  (import → dedup → search → progress → BibTeX → verify). 23 tests total,
+  fmt/clippy `-D warnings` clean.
+
+Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
+serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
+sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- Crate `lib.rs` files are skeletons with a placeholder smoke test only —
-  no domain, storage, library or application functionality exists yet.
-- Inter-crate dependencies are intentionally undeclared until code uses them
-  (avoids unused dependencies, AGENTS.md §18); wiring lands in TASK 002–004.
+- No reader UI and no Tauri shell yet (TASK 001b/007); progress/annotations
+  exist at service level only. Import does not extract metadata or parse
+  documents (ADR-008 worker pending).
+- If registering an imported asset fails after the object was stored, an
+  orphan object file may remain in the store (harmless, unreferenced;
+  garbage collection belongs to a later milestone).
+- `update_work` changes bibliographic fields but not author links.
+- The in-memory adapter does not enforce DB foreign keys (service layer
+  guards the main paths); SQLite is the correctness reference.
 - No `LICENSE` file: licence choice is pending ADR-011.
-- No git remote yet: repository initialised locally; create the private
-  GitHub repo and add `origin` before the first push of `agente/*` branches.
-- Tauri shell, frontend, migrations, reader: not started (by design).
+- GitHub repo created 17/12/2026: `blacknole/p2p-abc` (private until the
+  licence ADR-011 is decided). `main` = TASK 001 foundation commit;
+  `agente/repository-foundation` and `agente/minimal-local-library` pushed.
+- Two-node test topology verified 17/12/2026 (see `docs/NETWORK.md`):
+  PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
+  (~70 ms via DERP Madrid while on different networks); a demo library
+  copied to `/volume1/docker/p2p-abc-test/library-v1` on the NAS verified
+  there (SQLite integrity + object hash). NAS has no git/rustc yet.
 
 ## Decisions pending (ADR — all currently *Proposed*)
 
@@ -43,6 +88,10 @@ is deferred until registry/desktop verification is available.
 
 ## Next steps
 
-1. TASK 002 — implement `abc-domain` (entities, typed IDs, identifiers with
-   Work-or-Manifestation ownership, validation, serde round-trip tests).
-2. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command.
+1. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command.
+   Versions verified 17/12/2026: tauri crate 2.13.1, create-tauri-app 4.7.5,
+   node v24.22.1. Pending: `libwebkit2gtk-4.1-dev` (+ gtk/libsoup/rsvg dev
+   packages) not yet installed on this PC.
+2. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
+   progress/annotations.
+3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).

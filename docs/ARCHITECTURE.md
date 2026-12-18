@@ -23,10 +23,10 @@ Frontend → Application → Domain ← Ports (traits) ← Infrastructure adapte
 
 | Crate | Responsibility | Created |
 |---|---|---|
-| `abc-domain` | Entities, value objects, IDs, rules, states | TASK 001 (skeleton), TASK 002 (model) |
-| `abc-storage` | Content-addressed store, quotas, integrity, recovery | TASK 001 (skeleton), TASK 003/006 |
-| `abc-library` | Personal library, collections, tags, progress, annotations | TASK 001 (skeleton), TASK 004 |
-| `abc-application` | Use cases, commands, ports, events | TASK 001 (skeleton), TASK 003/004 |
+| `abc-domain` | Entities, value objects, IDs, rules, states | TASK 002 done |
+| `abc-storage` | SQLite repositories, migrations, CID object store, FTS5 | TASK 003/005/006 done |
+| `abc-library` | Library services, import, search coordination, export | TASK 004/006/008 done (partial) |
+| `abc-application` | Ports (traits), bundles, port errors | TASK 003/004 done |
 | `abc-document`, `abc-metadata`, `abc-search` | Import/inspection, bibliographic models, search | Milestone 1, later tasks |
 | `abc-protocol` | Message types, CBOR schemas, versioning (libp2p-independent) | Milestone 4 |
 | `abc-network`, `abc-preservation`, `abc-identity`, `abc-sync` | libp2p/DHT, preservation engine, crypto identity, private sync | Milestones 4–8 |
@@ -53,4 +53,5 @@ CID may hold several (table `storage_object_classes`). Integrity truth is
 Rust core · Tauri 2 + React + TypeScript · SQLite + FTS5 · rust-libp2p ·
 Ed25519 · SHA-256 · CIDv1 · deterministic CBOR (RFC 8949 §4.2).
 Dependency versions are verified against the registry when first needed
-and recorded here/`STATUS.md`; none are selected in TASK 001.
+and recorded in `STATUS.md` (serde 1.0.230, uuid 1.29.3, rusqlite 0.44.0
+bundled+backup, sha2 0.11.3, cid 0.11.4 — all verified 17/12/2026).

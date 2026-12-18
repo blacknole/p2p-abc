@@ -28,3 +28,24 @@ only after the local foundation (Milestones 0–1) passes acceptance
   partial, unavailable, expired` — always with observation timestamps.
 
 Open risks requiring ADRs before implementation: DHT privacy (ADR-006).
+
+## Test topology (verified 2026-12-17)
+
+Two-node testing uses this PC and the NAS MiNube as the second node,
+reachable both on the home LAN and from other networks via Tailscale:
+
+| Node | LAN (home) | Tailscale |
+|---|---|---|
+| PC (`david-system-product-name`) | — | `100.107.180.79` |
+| NAS MiNube (DS423+) | `192.168.1.205` (`minube.local`) | `100.98.129.89` |
+
+Verified from different networks: `tailscale ping` both ways answered
+(via DERP Madrid, ~70 ms), SSH to the NAS works over its Tailscale IP,
+and a demo library copied to `/volume1/docker/p2p-abc-test/library-v1`
+passed SQLite integrity + object-hash verification on the NAS.
+
+For Milestone 4 tests, the NAS Tailscale IP will be used as a **manual
+test bootstrap peer** entered by the tester — a harness choice, never a
+hardcoded production bootstrap address (AGENTS.md §11). The NAS currently
+has python3/sqlite3 but no git/rustc; building the node there (rustup) or
+shipping a PC-built binary is decided at Milestone 4.

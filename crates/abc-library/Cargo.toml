@@ -2,10 +2,19 @@
 name = "abc-library"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
-description = "Local library services of P2P ABC: personal library, collections, tags, reading progress, annotations, history."
+description = "Local library services of P2P ABC: personal library, collections, tags, reading progress, annotations, search coordination, import and export."
 
 [dependencies]
+abc-domain.workspace = true
+abc-application.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+abc-storage.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

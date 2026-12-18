@@ -8,10 +8,14 @@ Networking, distributed catalog, preservation and private sync are optional
 layers added only after the local foundation passes its acceptance tests
 (handbook §35–§42, AGENTS.md §20).
 
-> **Status:** Milestone 0 (Project Foundation) — TASK 001 complete:
-> Rust workspace skeleton only. There is **no library functionality yet**
-> (no domain model, no database, no UI). See `STATUS.md` for what exists
-> and `DEVELOPMENT_TASKS.md` for the ordered plan.
+> **Status:** Milestone 1 core is functional at the service level
+> (TASK 002–006 + 008 partial): domain model, SQLite + migrations, library
+> services, FTS5 search, and PDF/EPUB import into a CIDv1 content-addressed
+> store — all offline, no UI yet (Tauri shell is TASK 001b; reader is
+> TASK 007). Try it:
+> `cargo test --workspace` (23 tests) or
+> `cargo run --example minimal_library -p abc-library`.
+> See `STATUS.md` for details and open limitations.
 
 ## Principles (handbook §2–§3)
 
