@@ -115,6 +115,7 @@ fn import_extracts_metadata_via_isolated_worker() {
             Some(1),
             Some("empieza aquí".to_string()),
             None,
+            None,
         )
         .unwrap();
     let exported = service.export_annotations_json(bundles[0].work.id).unwrap();

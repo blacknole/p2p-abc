@@ -5,11 +5,11 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestones 1–8 cores done and merged to `main` (PRs #1–#4);
-Milestone 2 (reader) substantially done.** All owner decisions are
+**Milestones 1–8 cores done and merged to `main` (PRs #1–#6);
+Milestone 2 (reader) remainder done.** All owner decisions are
 recorded (AGPL-3.0, pdf.js, keychain custody, restricted Kad,
-signer-key diversity). Remaining: reader remainder, auto-sync on
-connect, multi-node campaigns, publishing the repo on owner order,
+signer-key diversity). Remaining: auto-sync on connect, multi-node
+campaigns, PDF normalize, publishing the repo on owner order,
 and M9 mobile (deferred).
 
 ## Completed
@@ -141,6 +141,17 @@ and M9 mobile (deferred).
   Accepted) verified cross-machine: DHT lookup found the NAS provider
   over Tailscale, then fetched the asset.
 
+- [x] **Reader remainder — drawn highlights, EPUB TOC/search**
+  (18/12/2026): `add_annotation` now carries a validated `anchor_data`
+  (PDF page-relative rects `{v:1,kind:"pdf-rects"}` or EPUB CFI ranges
+  `{v:1,kind:"epub-cfi"}`, rejected if malformed/out of range —
+  abc-library tests). The PDF reader reports text-layer selections with
+  rects and draws stored highlights as overlays on the current page;
+  the EPUB reader reports epub.js `selected` CFI ranges, draws them
+  with `rendition.annotations.highlight`, navigates via the book TOC
+  (`loaded.navigation`) and searches the spine (capped at 100 hits,
+  click-to-jump). Frontend strict build + shell smoke launch verified.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -150,8 +161,9 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Reader engines are pdf.js + epub.js in the webview (ADR-013
   Accepted): asset bytes prefer the Tauri asset protocol (scoped to
   the objects store) with whole-file invoke fallback; highlights are
-  selection-text annotations (no drawn rectangles yet), EPUB layout is
-  epub.js defaults.
+  drawn — PDF page-relative rects and EPUB CFI ranges stored in
+  `anchor_data` (validated server-side) and rendered as overlays /
+  epub.js highlights. EPUB layout is epub.js defaults.
 - Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
   the isolated worker); shell imports leave title empty so extraction
   wins, falling back to the file stem. Per-platform sandbox hardening
@@ -175,7 +187,7 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo)
   but the GitHub repository stays **private until the owner says
   publish** — do not flip visibility without that order. `main`
-  contains everything through PR #4 (live sync + reader streaming);
+  contains everything through PR #6 (reader remainder);
   `agente/*` branches remain as history.
 - Two-node test topology verified 17-18/12/2026 (see `docs/NETWORK.md`):
   PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
@@ -194,7 +206,7 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Reader remainder: drawn highlight rectangles, EPUB in-book search/TOC.
-2. Auto-sync on connect for paired devices (today: manual push/bundles).
-3. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
+1. Auto-sync on connect for paired devices (today: manual push/bundles).
+2. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
+3. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
 4. Publish the repository when the owner orders it (AGPL-3.0 ready).

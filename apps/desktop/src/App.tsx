@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 import Reader from "./Reader";
+import type { SelectionCapture } from "./Reader";
 
 // Wire types mirror the serde output of abc-domain (snake_case enums).
 interface Author {
@@ -47,6 +48,7 @@ interface Annotation {
   id: string;
   annotation_type: string;
   page_number: number | null;
+  anchor_data: string | null;
   content: string | null;
 }
 
@@ -154,6 +156,7 @@ function App() {
   const [readingStatus, setReadingStatus] = useState("pending");
   const [isFavorite, setIsFavorite] = useState(false);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [lastSelection, setLastSelection] = useState<SelectionCapture | null>(null);
   const [annType, setAnnType] = useState("note");
   const [annContent, setAnnContent] = useState("");
   const [sweepMsg, setSweepMsg] = useState<string | null>(null);
@@ -427,6 +430,7 @@ function App() {
     setDetailMsg(null);
     setProgressMsg(null);
     setAnnotations([]);
+    setLastSelection(null);
     try {
       await invoke("open_work", { workId: bundle.work.id });
       const item = await invoke<LibraryItem | null>("get_library_item", {
@@ -561,6 +565,7 @@ function App() {
         annotationType: annType,
         pageNumber: readerPage,
         content: annContent.trim() ? annContent : null,
+        anchorData: null,
       });
       setAnnContent("");
       await loadAnnotations(asset.id);
@@ -604,17 +609,29 @@ function App() {
 
   async function highlightSelection() {
     const asset = assets[0];
-    const selected = window.getSelection()?.toString().trim() ?? "";
+    // Preferred: the reader-reported selection (carries drawn geometry:
+    // PDF rects or an EPUB CFI range). Fallback without geometry: the
+    // plain window selection (e.g. text outside the reader panes).
+    const captured =
+      lastSelection && lastSelection.text ? lastSelection : null;
+    const selected =
+      captured?.text ?? window.getSelection()?.toString().trim() ?? "";
     if (!asset || !selected) return;
     try {
       await invoke("add_annotation", {
         assetId: asset.id,
         annotationType: "highlight",
-        pageNumber: readerPage,
+        pageNumber: captured?.page ?? readerPage,
         content: selected.slice(0, 500),
+        anchorData: captured?.anchorData ?? null,
       });
       await loadAnnotations(asset.id);
-      setProgressMsg("Resaltado guardado como anotación.");
+      setLastSelection(null);
+      setProgressMsg(
+        captured?.anchorData
+          ? "Resaltado dibujado guardado."
+          : "Resaltado guardado como anotación (sin geometría).",
+      );
     } catch (error) {
       setProgressMsg(`Error: ${String(error)}`);
     }
@@ -773,6 +790,10 @@ function App() {
                 format={asset.format}
                 initialPage={readerPage}
                 initialCfi={epubCfi}
+                highlights={annotations.filter(
+                  (ann) => ann.annotation_type === "highlight",
+                )}
+                onSelectionCapture={setLastSelection}
                 onLocation={(loc) => {
                   setReaderPage(loc.page);
                   if (loc.cfi) setEpubCfi(loc.cfi);

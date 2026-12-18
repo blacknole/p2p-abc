@@ -75,6 +75,72 @@ impl From<PortError> for ServiceError {
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
 
+/// Validates a reader anchor payload stored in `Annotation.anchor_data`.
+///
+/// Two shapes (JSON, `"v": 1`):
+/// - `{"kind":"pdf-rects","rects":[{"x":..,"y":..,"w":..,"h":..},..]}` —
+///   rectangles as page-relative fractions in `[0,1]` (drawn highlights).
+/// - `{"kind":"epub-cfi","cfiRange":"epub-cfi(...)"}` — an EPUB CFI range
+///   for epub.js highlights. Anything else is rejected so stored anchors
+///   are always renderable by the reader.
+pub fn validate_anchor_data(anchor_data: &str) -> ServiceResult<()> {
+    fn invalid(message: &str) -> ServiceError {
+        ServiceError::Port(PortError::invalid(format!("anchor_data: {message}")))
+    }
+    if anchor_data.len() > 64 * 1024 {
+        return Err(invalid("payload too large"));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(anchor_data).map_err(|_| invalid("not valid JSON"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("must be a JSON object"))?;
+    if object.get("v").and_then(|v| v.as_i64()) != Some(1) {
+        return Err(invalid("unsupported version (expected v=1)"));
+    }
+    match object.get("kind").and_then(|k| k.as_str()) {
+        Some("pdf-rects") => {
+            let rects = object
+                .get("rects")
+                .and_then(|r| r.as_array())
+                .ok_or_else(|| invalid("pdf-rects needs a rects array"))?;
+            if rects.is_empty() || rects.len() > 1000 {
+                return Err(invalid("pdf-rects rects count out of range (1..=1000)"));
+            }
+            for rect in rects {
+                let field = |name: &str| -> ServiceResult<f64> {
+                    rect.get(name)
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| invalid("rect field missing or not a number"))
+                };
+                let (x, y, w, h) = (field("x")?, field("y")?, field("w")?, field("h")?);
+                let eps = 1e-6;
+                if !(0.0..=1.0).contains(&x)
+                    || !(0.0..=1.0).contains(&y)
+                    || w <= 0.0
+                    || h <= 0.0
+                    || x + w > 1.0 + eps
+                    || y + h > 1.0 + eps
+                {
+                    return Err(invalid("rect out of page-relative range [0,1]"));
+                }
+            }
+            Ok(())
+        }
+        Some("epub-cfi") => {
+            let cfi = object
+                .get("cfiRange")
+                .and_then(|c| c.as_str())
+                .ok_or_else(|| invalid("epub-cfi needs cfiRange"))?;
+            if cfi.is_empty() || cfi.len() > 4096 || !cfi.starts_with("epub-cfi(") {
+                return Err(invalid("cfiRange malformed"));
+            }
+            Ok(())
+        }
+        _ => Err(invalid("unknown kind (expected pdf-rects or epub-cfi)")),
+    }
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -725,14 +791,18 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         page_number: Option<i64>,
         content: Option<String>,
         color: Option<String>,
+        anchor_data: Option<String>,
     ) -> ServiceResult<Annotation> {
         self.get_asset(asset_id)?;
+        if let Some(anchor) = &anchor_data {
+            validate_anchor_data(anchor)?;
+        }
         let now = now_secs();
         let annotation = Annotation {
             id: AnnotationId::new_v7(),
             asset_id,
             page_number,
-            anchor_data: None,
+            anchor_data,
             annotation_type,
             content,
             color,
