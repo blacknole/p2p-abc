@@ -34,6 +34,8 @@ npm install
 npm run tauri dev     # hot-reload desktop app
 npm run build         # tsc (strict) + vite production frontend build
 cargo build --manifest-path src-tauri/Cargo.toml   # backend only
+npm run tauri build --debug   # standalone bundles (.deb/.rpm/AppImage escape
+                              # the dev-server dependency of plain cargo builds)
 ```
 
 The Rust workspace root (`crates/…`) builds independently with

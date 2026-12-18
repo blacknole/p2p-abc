@@ -142,8 +142,9 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
   the isolated worker); shell imports leave title empty so extraction
   wins, falling back to the file stem. Per-platform sandbox hardening
   (ADR-008) and document normalization/rebuild are not implemented.
-- Desktop CI verifies Linux only so far; macOS/Windows shell builds are
-  unverified (no fake matrix).
+- Desktop CI matrix verified green on Ubuntu/Windows/macOS runners
+  (18/12/2026, run 50260386310); only Node-20 deprecation warnings on
+  the pinned actions remain.
 - Manifest CBOR is canonical (RFC 8949 §4.2 core deterministic, tested)
   and CDDL schemas live in `protocols/`; protocol (catalog/transfer)
   messages still use struct-order encoding pending the same treatment.
