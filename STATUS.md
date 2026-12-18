@@ -8,9 +8,9 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 **Milestones 1–8 cores done and merged to `main` (PRs #1–#6);
 Milestone 2 (reader) remainder done.** All owner decisions are
 recorded (AGPL-3.0, pdf.js, keychain custody, restricted Kad,
-signer-key diversity). Remaining: auto-sync on connect, multi-node
-campaigns, PDF normalize, publishing the repo on owner order,
-and M9 mobile (deferred).
+signer-key diversity). Remaining: multi-node campaigns, PDF
+normalize, publishing the repo on owner order, and M9 mobile
+(deferred).
 
 ## Completed
 
@@ -152,6 +152,14 @@ and M9 mobile (deferred).
   (`loaded.navigation`) and searches the spine (capped at 100 hits,
   click-to-jump). Frontend strict build + shell smoke launch verified.
 
+- [x] **Auto-sync on connect** (18/12/2026, local branch): opt-in
+  `NodeConfig.auto_sync_on_connect` (shell `P2P_ABC_AUTO_SYNC=1`,
+  demo `--auto-sync`) pushes a signed bundle on `ConnectionEstablished`
+  to peers whose Ed25519 key (recovered from the inline-multihash peer
+  id) is in the local trusted registry, with a 30 s per-peer cooldown.
+  Integration test: paired B receives A's work with no manual push;
+  unpaired C receives nothing.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -206,7 +214,6 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Auto-sync on connect for paired devices (today: manual push/bundles).
-2. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
-3. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
-4. Publish the repository when the owner orders it (AGPL-3.0 ready).
+1. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
+2. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
+3. Publish the repository when the owner orders it (AGPL-3.0 ready).

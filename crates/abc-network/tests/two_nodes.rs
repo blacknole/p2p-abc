@@ -60,6 +60,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         preservation_quota_bytes: None,
         preservation_interval_secs: None,
         sync_passphrase: None,
+        auto_sync_on_connect: false,
     }
 }
 
@@ -331,6 +332,84 @@ async fn live_sync_push_between_paired_devices() {
     let db_b = SqliteLibrary::open(dir_b.path().join("library.sqlite")).unwrap();
     let imported = db_b.get_work(&work_id).unwrap().expect("work synced to B");
     assert_eq!(imported.work.title, "Sistemas distribuidos");
+
+    node_c.shutdown().await;
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_sync_on_connect_pushes_to_paired_peer_only() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let _cid = seed_distributable(dir_a.path());
+    let work_id = {
+        let service = LibraryService::new(
+            SqliteLibrary::open(dir_a.path().join("library.sqlite")).unwrap(),
+            FileObjectStore::new(dir_a.path().join("objects-store")).unwrap(),
+        );
+        service.list_works().unwrap()[0].work.id
+    };
+
+    // Identities exist before spawn so pairing can be mutual.
+    let pubkey_a =
+        LocalIdentity::load_or_create(dir_a.path().join("identity.age"), "test-passphrase-1234")
+            .unwrap()
+            .public_key_hex();
+    let pubkey_b =
+        LocalIdentity::load_or_create(dir_b.path().join("identity.age"), "test-passphrase-1234")
+            .unwrap()
+            .public_key_hex();
+    for (dir, peer_key, name) in [
+        (&dir_a, &pubkey_b, "device-b"),
+        (&dir_b, &pubkey_a, "device-a"),
+    ] {
+        let mut registry = DeviceRegistry::load(dir.path().join("devices.json")).unwrap();
+        registry
+            .pair(peer_key, name, abc_library::now_secs())
+            .unwrap();
+    }
+
+    let sync_pass = Some("sync-pass-1234".to_string());
+    let mut config_a = config(dir_a.path());
+    config_a.sync_passphrase = sync_pass.clone();
+    config_a.auto_sync_on_connect = true;
+    let mut node_a = spawn_node(config_a).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    let mut config_b = config(dir_b.path());
+    config_b.sync_passphrase = sync_pass.clone();
+    config_b.auto_sync_on_connect = true;
+    let mut node_b = spawn_node(config_b).await.unwrap();
+    node_b.dial(addr_a_peer.clone()).await.unwrap();
+
+    // No manual sync_push anywhere: the work must arrive on B purely
+    // from the connection-established auto-sync.
+    let mut synced = false;
+    for _ in 0..80 {
+        let db_b = SqliteLibrary::open(dir_b.path().join("library.sqlite")).unwrap();
+        if db_b.get_work(&work_id).unwrap().is_some() {
+            synced = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(synced, "auto-sync on connect should deliver A's work to B");
+
+    // Unpaired C (auto-sync on, but trusted by nobody) gets nothing.
+    let mut config_c = config(dir_c.path());
+    config_c.sync_passphrase = sync_pass.clone();
+    config_c.auto_sync_on_connect = true;
+    let mut node_c = spawn_node(config_c).await.unwrap();
+    node_c.dial(addr_a_peer).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let db_c = SqliteLibrary::open(dir_c.path().join("library.sqlite")).unwrap();
+    assert!(
+        db_c.get_work(&work_id).unwrap().is_none(),
+        "unpaired device must not receive auto-sync"
+    );
 
     node_c.shutdown().await;
     node_b.shutdown().await;

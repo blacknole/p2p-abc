@@ -636,6 +636,13 @@ pub fn run() {
                     .ok()
                     .and_then(|v| v.parse().ok()),
                 sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
+                auto_sync_on_connect: matches!(
+                    std::env::var("P2P_ABC_AUTO_SYNC")
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .as_str(),
+                    "1" | "true" | "on"
+                ),
             };
             let cell = node_cell.clone();
             tauri::async_runtime::spawn(async move {
