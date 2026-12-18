@@ -16,8 +16,8 @@ use abc_domain::{
     RightsStatus, WorkId, WorkType,
 };
 use abc_library::{
-    CollectionImportReport, CreateWorkRequest, ImportRequest, LibraryService, ServiceError,
-    SweepReport, SyncReport,
+    CollectionImportReport, CreateWorkRequest, ImportRequest, LibraryService, NormalizationReport,
+    ServiceError, SweepReport, SyncReport,
 };
 use abc_metadata::{CollectionEnvelope, ManifestEnvelope};
 use abc_network::{NodeConfig, NodeHandle, PreservationPassReport};
@@ -427,6 +427,17 @@ fn create_manifest(
 }
 
 #[tauri::command]
+fn normalize_pdf_asset(
+    state: tauri::State<'_, AppState>,
+    asset_id: String,
+) -> Result<NormalizationReport, String> {
+    state
+        .service
+        .normalize_pdf_asset(parse_id(&asset_id, "asset")?)
+        .map_err(err)
+}
+
+#[tauri::command]
 fn verification_sweep(state: tauri::State<'_, AppState>) -> Result<SweepReport, String> {
     state.service.verification_sweep().map_err(err)
 }
@@ -690,6 +701,7 @@ pub fn run() {
             gc_orphans,
             update_work_authors,
             create_manifest,
+            normalize_pdf_asset,
             verification_sweep,
             export_signed_collection,
             import_signed_collection,

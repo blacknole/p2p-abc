@@ -115,6 +115,27 @@ fn inspect_epub(data: &[u8]) -> Result<Metadata, String> {
     })
 }
 
+/// Rebuild/normalize a PDF in memory (TASK 006 remainder, handbook
+/// §24): parse with lopdf, compress streams, and serialize a fresh
+/// document (canonical xref/trailer). The returned bytes are the
+/// *final stored content* candidate; the caller preserves the
+/// original hash. Panics/errors on hostile input become `Err`.
+fn rebuild_pdf(data: &[u8]) -> Result<Vec<u8>, String> {
+    let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut document = lopdf::Document::load_mem(data)?;
+        document.compress();
+        let mut out: Vec<u8> = Vec::with_capacity(data.len());
+        document.save_to(&mut out)?;
+        Ok::<Vec<u8>, lopdf::Error>(out)
+    }));
+    match rebuilt {
+        Ok(Ok(bytes)) if bytes.starts_with(b"%PDF-") => Ok(bytes),
+        Ok(Ok(_)) => Err("rebuilt output lacks PDF magic".to_string()),
+        Ok(Err(error)) => Err(format!("pdf rebuild failed: {error}")),
+        Err(_) => Err("pdf rebuild panicked on malformed input".to_string()),
+    }
+}
+
 fn inspect(data: &[u8]) -> Result<Metadata, String> {
     if data.starts_with(b"%PDF-") {
         inspect_pdf(data)
@@ -130,6 +151,24 @@ fn main() {
     if let Err(error) = io::stdin().read_to_end(&mut data) {
         eprintln!("pdf-inspector: cannot read stdin: {error}");
         std::process::exit(2);
+    }
+    // --normalize: stdin PDF → rebuilt PDF on stdout (binary). Any
+    // failure exits 2 without writing partial output, so the parent
+    // can never store a truncated document.
+    if std::env::args().any(|arg| arg == "--normalize") {
+        match rebuild_pdf(&data) {
+            Ok(bytes) => {
+                let mut stdout = io::stdout();
+                if stdout.write_all(&bytes).is_err() || stdout.flush().is_err() {
+                    std::process::exit(2);
+                }
+            }
+            Err(message) => {
+                eprintln!("pdf-inspector: {message}");
+                std::process::exit(2);
+            }
+        }
+        return;
     }
     match inspect(&data) {
         Ok(metadata) => {
@@ -201,6 +240,102 @@ mod tests {
                 data[pos] = next() as u8;
             }
             let _ = inspect(&data);
+        }
+    }
+
+    fn make_pdf_with_uncompressed_stream() -> Vec<u8> {
+        use lopdf::{Dictionary, Document, Object, Stream};
+
+        let mut doc = Document::new();
+        doc.version = "1.4".to_string();
+        let pages_id = doc.new_object_id();
+        let page_id = doc.new_object_id();
+        // Long, highly compressible, *uncompressed* content stream.
+        let content = b"BT /F1 12 Tf (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) Tj ET".repeat(40);
+        let content_id = doc.add_object(Object::Stream(Stream::new(Dictionary::new(), content)));
+
+        let mut pages = Dictionary::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Count", Object::Integer(1));
+        pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+        let mut page = Dictionary::new();
+        page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("Parent", Object::Reference(pages_id));
+        page.set("Contents", Object::Reference(content_id));
+        page.set(
+            "MediaBox",
+            Object::Array(vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(600),
+                Object::Integer(800),
+            ]),
+        );
+        doc.objects.insert(page_id, Object::Dictionary(page));
+
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", Object::Reference(pages_id));
+        let catalog_id = doc.add_object(Object::Dictionary(catalog));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut buffer = Vec::new();
+        doc.save_to(&mut buffer).expect("serialize generated pdf");
+        assert!(buffer.starts_with(b"%PDF-"));
+        buffer
+    }
+
+    #[test]
+    fn rebuild_compresses_and_preserves_pages() {
+        let source = make_pdf_with_uncompressed_stream();
+        let rebuilt = rebuild_pdf(&source).expect("valid pdf rebuilds");
+        assert!(rebuilt.starts_with(b"%PDF-"));
+        assert_ne!(rebuilt, source, "normalized bytes must differ");
+        assert!(
+            rebuilt.len() < source.len(),
+            "compressed rebuild should shrink: {} !< {}",
+            rebuilt.len(),
+            source.len()
+        );
+        let meta = inspect(&rebuilt).expect("rebuilt pdf re-inspects");
+        assert_eq!(meta.page_count, Some(1));
+        // Rebuilding the rebuilt output still parses with same pages
+        // (bytes may differ: lopdf regenerates xref/object streams on
+        // save; the service layer dedupes by original_hash instead).
+        let again = rebuild_pdf(&rebuilt).expect("second rebuild parses");
+        assert_eq!(inspect(&again).unwrap().page_count, Some(1));
+    }
+
+    #[test]
+    fn rebuild_rejects_garbage_and_epub() {
+        assert!(rebuild_pdf(b"not a document").is_err());
+        assert!(rebuild_pdf(b"%PDF-1.4 garbage").is_err());
+        assert!(rebuild_pdf(b"PK\x03\x04epub-bytes").is_err());
+    }
+
+    #[test]
+    fn rebuild_mutations_never_panic() {
+        let source = make_pdf_with_uncompressed_stream();
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..100 {
+            let mut data = source.clone();
+            for _ in 0..(next() % 16 + 1) {
+                let pos = (next() as usize) % data.len().max(1);
+                data[pos] = next() as u8;
+            }
+            if next() % 3 == 0 && !data.is_empty() {
+                let keep = (next() as usize) % data.len();
+                data.truncate(keep);
+            }
+            let _ = rebuild_pdf(&data);
         }
     }
 }

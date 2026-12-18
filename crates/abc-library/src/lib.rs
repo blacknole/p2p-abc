@@ -278,6 +278,21 @@ pub struct InspectedMetadata {
     pub page_count: Option<u64>,
 }
 
+/// Outcome of [`LibraryService::normalize_pdf_asset`]. When the
+/// rebuilt bytes are identical to the stored ones, `asset_id` and
+/// `normalized_cid` echo the source asset (idempotent no-op).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct NormalizationReport {
+    pub asset_id: AssetId,
+    pub source_asset_id: AssetId,
+    pub original_cid: Cid,
+    pub normalized_cid: Cid,
+    pub original_hash: String,
+    pub size_before: u64,
+    pub size_after: u64,
+    pub page_count: Option<u64>,
+}
+
 /// Locates the `pdf-inspector` worker binary: `$PDF_INSPECTOR_PATH`, then
 /// next to the current executable under `target/{debug,release}`, then
 /// under `target/` relative to any ancestor of the executable or CWD.
@@ -313,13 +328,15 @@ fn resolve_inspector() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Runs the isolated inspection worker over untrusted bytes with a hard
-/// wall-clock timeout. Any failure (missing binary, parse error,
-/// timeout) yields `None` — inspection is best-effort metadata
-/// enrichment and must never reject an otherwise valid import.
-fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
+/// Runs the isolated worker over untrusted bytes with a hard
+/// wall-clock timeout, returning its stdout. Any failure (missing
+/// binary, non-zero exit, timeout) yields `None`. Inspection callers
+/// treat that as best-effort enrichment (never rejects an import);
+/// normalization callers treat it as a hard error.
+fn run_worker(data: &[u8], args: &[&str]) -> Option<Vec<u8>> {
     let binary = resolve_inspector()?;
     let mut child = Command::new(binary)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -331,9 +348,9 @@ fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
         let _ = stdin.write_all(&owned);
     });
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    let succeeded = loop {
         match child.try_wait() {
-            Ok(Some(_status)) => break,
+            Ok(Some(status)) => break status.success(),
             Ok(None) => {
                 if Instant::now() > deadline {
                     let _ = child.kill();
@@ -344,12 +361,27 @@ fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
             }
             Err(_) => return None,
         }
-    }
+    };
     let _ = writer.join();
+    if !succeeded {
+        return None;
+    }
     let mut stdout = child.stdout.take()?;
-    let mut text = String::new();
-    stdout.read_to_string(&mut text).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut bytes = Vec::new();
+    stdout.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
+    let out = run_worker(data, &[])?;
+    serde_json::from_slice(&out).ok()
+}
+
+/// Runs the worker's `--normalize` mode: rebuilt PDF bytes or `None`
+/// (unparsable input, missing worker, timeout).
+fn run_pdf_normalizer(data: &[u8]) -> Option<Vec<u8>> {
+    let out = run_worker(data, &["--normalize"])?;
+    (out.starts_with(b"%PDF-")).then_some(out)
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -656,6 +688,130 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         self.store
             .get_asset(&asset_id)?
             .ok_or_else(|| ServiceError::NotFound(format!("asset {asset_id}")))
+    }
+
+    /// Rebuilds/normalizes a stored PDF through the isolated worker
+    /// (handbook §24): the worker parses and re-serializes the
+    /// document (compressed streams, canonical xref/trailer); the
+    /// result is validated independently (re-inspection must succeed
+    /// with the same page count) before anything is stored. The
+    /// normalized bytes become a **new** asset under the same
+    /// manifestation (`ProcessingStatus::Processed`, fresh CID,
+    /// `distribution_consent = false` — consent is never inherited);
+    /// its `original_hash` preserves the earliest original file hash
+    /// (the source asset's own `original_hash` if it already had one,
+    /// otherwise the SHA-256 of the source bytes). The source asset
+    /// is left untouched and remains recoverable. If the rebuilt
+    /// bytes are identical to the stored ones, this is a no-op
+    /// returning the source asset.
+    pub fn normalize_pdf_asset(&self, asset_id: AssetId) -> ServiceResult<NormalizationReport> {
+        let source = self.get_asset(asset_id)?;
+        if source.format != AssetFormat::Pdf {
+            return Err(ServiceError::Port(PortError::invalid(
+                "only PDF assets can be normalized".to_string(),
+            )));
+        }
+        let original_bytes = self.objects.read(&source.cid)?;
+        let original_hash = source
+            .original_hash
+            .clone()
+            .unwrap_or_else(|| sha256_hex(&original_bytes));
+        let rebuilt = run_pdf_normalizer(&original_bytes).ok_or_else(|| {
+            ServiceError::Port(PortError::invalid(
+                "pdf normalization worker failed (unparsable document?)".to_string(),
+            ))
+        })?;
+        if rebuilt.len() > MAX_IMPORT_BYTES {
+            return Err(ServiceError::TooLarge {
+                size: rebuilt.len(),
+                limit: MAX_IMPORT_BYTES,
+            });
+        }
+        // Independent validation: the rebuilt document must re-inspect
+        // successfully with the same page count as the source.
+        let rebuilt_meta = run_inspector(&rebuilt).ok_or_else(|| {
+            ServiceError::Port(PortError::invalid(
+                "normalized pdf failed re-inspection".to_string(),
+            ))
+        })?;
+        if let (Some(before), Some(after)) =
+            (run_inspector(&original_bytes), rebuilt_meta.page_count)
+        {
+            if before.page_count.is_some() && before.page_count != Some(after) {
+                return Err(ServiceError::Port(PortError::invalid(format!(
+                    "normalized pdf page count changed ({} -> {})",
+                    before.page_count.unwrap_or_default(),
+                    after
+                ))));
+            }
+        }
+        let page_count = rebuilt_meta.page_count;
+        let base_report =
+            |asset_id: AssetId, normalized_cid: Cid, size_after: u64| NormalizationReport {
+                asset_id,
+                source_asset_id: source.id,
+                original_cid: source.cid.clone(),
+                normalized_cid,
+                original_hash: original_hash.clone(),
+                size_before: source.size_bytes,
+                size_after,
+                page_count,
+            };
+        if rebuilt == original_bytes {
+            return Ok(base_report(
+                source.id,
+                source.cid.clone(),
+                source.size_bytes,
+            ));
+        }
+        // Already normalized from this same original (possibly by an
+        // earlier call): never create a second normalized asset.
+        if let Ok(assets) = self
+            .store
+            .list_assets_for_manifestation(&source.manifestation_id)
+        {
+            if let Some(existing) = assets.iter().find(|asset| {
+                asset.processing_status == ProcessingStatus::Processed
+                    && asset.original_hash.as_deref() == Some(original_hash.as_str())
+            }) {
+                return Ok(base_report(
+                    existing.id,
+                    existing.cid.clone(),
+                    existing.size_bytes,
+                ));
+            }
+        }
+        let stored = self.objects.put_verified(&rebuilt)?;
+        if stored.cid == source.cid {
+            return Ok(base_report(source.id, stored.cid, stored.size_bytes));
+        }
+        if let Some(existing) = self.store.find_asset_by_cid(&stored.cid)? {
+            return Ok(base_report(existing.id, stored.cid, stored.size_bytes));
+        }
+        let now = now_secs();
+        let asset = DigitalAsset {
+            id: AssetId::new_v7(),
+            manifestation_id: source.manifestation_id,
+            cid: stored.cid.clone(),
+            format: AssetFormat::Pdf,
+            size_bytes: stored.size_bytes,
+            original_filename: source.original_filename.clone(),
+            original_hash: Some(original_hash.clone()),
+            processing_status: ProcessingStatus::Processed,
+            distribution_consent: false,
+            created_at: now,
+        };
+        let object = StorageObject {
+            cid: stored.cid.clone(),
+            file_path: stored.file_path,
+            size_bytes: stored.size_bytes,
+            verification_status: VerificationStatus::Verified,
+            last_verified_at: Some(now),
+            created_at: now,
+        };
+        self.store
+            .create_asset(&asset, &object, &[StorageClass::Personal])?;
+        Ok(base_report(asset.id, stored.cid, stored.size_bytes))
     }
 
     pub fn read_asset_bytes(&self, asset_id: AssetId) -> ServiceResult<Vec<u8>> {

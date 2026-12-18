@@ -171,6 +171,15 @@ normalize, publishing the repo on owner order, and M9 mobile
   DHT in ~7 s. Preservation coordination boundary documented in
   `docs/NETWORK.md`: non-consented preserved copies are not announced.
 
+- [x] **PDF Rebuild/Normalize** (18/12/2026, local branch): worker
+  `--normalize` mode (lopdf parse → compress → re-serialize, panics
+  contained, no partial output on failure); `normalize_pdf_asset`
+  validates by independent re-inspection (same page count) and
+  registers a new `Processed` asset (new CID, consent reset,
+  `original_hash` = earliest original) leaving the source recoverable;
+  idempotent via `original_hash` dedupe. Shell button “Normalizar
+  PDF”. Worker + service tests included.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -186,7 +195,8 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
   the isolated worker); shell imports leave title empty so extraction
   wins, falling back to the file stem. Per-platform sandbox hardening
-  (ADR-008) and document normalization/rebuild are not implemented.
+  (ADR-008) is not implemented; PDF normalization exists as an
+  explicit action (not automatic on import).
 - Desktop CI matrix verified green on Ubuntu/Windows/macOS runners
   (18/12/2026, run 50260386310); only Node-20 deprecation warnings on
   the pinned actions remain.
@@ -225,5 +235,8 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
-2. Publish the repository when the owner orders it (AGPL-3.0 ready).
+1. Publish the repository when the owner orders it (AGPL-3.0 ready) —
+   note: GitHub budgets are currently at $0 (Actions blocked); local
+   branches `agente/autosync-on-connect`, `agente/kad-multinode-preservation`
+   and `agente/pdf-normalize` await pushing until budgets/publishing
+   are resolved by the owner.
