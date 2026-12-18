@@ -132,14 +132,53 @@ pub fn build_manifest(request: BuildManifestRequest) -> Manifest {
     }
 }
 
-/// Deterministic CBOR encoding used as the signing payload.
-/// (Field order follows struct declaration; strict RFC 8949 §4.2
-/// canonical map ordering is revisited with the Milestone 4 schemas.)
+/// Deterministic CBOR encoding used as the signing payload:
+/// RFC 8949 §4.2 core deterministic encoding — definite lengths,
+/// minimal integer encoding (ciborium), and map keys ordered first by
+/// encoded length, then bytewise lexicographic.
 pub fn encode_manifest(manifest: &Manifest) -> PortResult<Vec<u8>> {
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(manifest, &mut bytes)
         .map_err(|e| PortError::storage(format!("manifest CBOR encode: {e}")))?;
-    Ok(bytes)
+    canonicalize_cbor(&bytes)
+}
+
+/// Re-encodes a CBOR value with canonically ordered map keys.
+pub fn canonicalize_cbor(bytes: &[u8]) -> PortResult<Vec<u8>> {
+    let value: ciborium::value::Value = ciborium::de::from_reader(bytes)
+        .map_err(|e| PortError::storage(format!("manifest CBOR decode: {e}")))?;
+    let canonical = canonical_value(&value);
+    let mut out = Vec::new();
+    ciborium::ser::into_writer(&canonical, &mut out)
+        .map_err(|e| PortError::storage(format!("manifest CBOR re-encode: {e}")))?;
+    Ok(out)
+}
+
+fn canonical_value(value: &ciborium::value::Value) -> ciborium::value::Value {
+    use ciborium::value::Value;
+    match value {
+        Value::Map(map) => {
+            let mut entries: Vec<(Value, Value)> = map
+                .iter()
+                .map(|(key, item)| (key.clone(), canonical_value(item)))
+                .collect();
+            entries.sort_by(|left, right| {
+                let left_key = encode_value(&left.0);
+                let right_key = encode_value(&right.0);
+                (left_key.len(), &left_key).cmp(&(right_key.len(), &right_key))
+            });
+            Value::Map(entries.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_value).collect()),
+        Value::Tag(tag, inner) => Value::Tag(*tag, Box::new(canonical_value(inner))),
+        other => other.clone(),
+    }
+}
+
+fn encode_value(value: &ciborium::value::Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = ciborium::ser::into_writer(value, &mut bytes);
+    bytes
 }
 
 pub fn decode_manifest(bytes: &[u8]) -> PortResult<Manifest> {
@@ -301,6 +340,37 @@ mod tests {
         let mut tampered = data.clone();
         tampered[0] = b'y';
         assert!(!verify_blocks(&tampered, &blocks));
+    }
+
+    #[test]
+    fn manifest_encoding_uses_canonical_map_order() {
+        let (manifest, _signer, _data) = sample_manifest();
+        let encoded = encode_manifest(&manifest).unwrap();
+        let value: ciborium::value::Value = ciborium::de::from_reader(encoded.as_slice()).unwrap();
+        let ciborium::value::Value::Map(map) = value else {
+            panic!("manifest must encode as a map");
+        };
+        let keys: Vec<String> = map
+            .iter()
+            .filter_map(|(key, _)| key.as_text().map(str::to_string))
+            .collect();
+        // RFC 8949 §4.2: by encoded key length, then bytewise.
+        assert_eq!(
+            keys,
+            vec![
+                "cid",
+                "blocks",
+                "format",
+                "version",
+                "work_id",
+                "asset_id",
+                "size_bytes",
+                "created_at",
+                "manifestation_id"
+            ]
+        );
+        // Canonical encoding is idempotent.
+        assert_eq!(canonicalize_cbor(&encoded).unwrap(), encoded);
     }
 
     #[test]

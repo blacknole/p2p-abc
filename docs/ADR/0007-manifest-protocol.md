@@ -28,8 +28,7 @@ Milestone 3 landed locally: `abc-metadata` builds manifests (asset +
 1 MiB content blocks with SHA-256 digests), encodes them with ciborium
 CBOR and signs via the `Signer` port; `LocalIdentity` (abc-storage)
 holds an Ed25519 seed only age-encrypted under a passphrase. Envelope
-verification is covered by tests (tamper detection). Pending: strict
-RFC 8949 §4.2 canonical map ordering (current encoding follows struct
-field order consistently on both sides), CDDL schemas under
-`protocols/`, keychain custody (ADR-014) and network exchange
-(Milestone 4, `abc-protocol`).
+verification is covered by tests (tamper detection). Manifest encoding
+is RFC 8949 §4.2 canonical (map keys ordered by encoded length then
+bytes; tested), and CDDL schemas live in `protocols/`. Pending:
+keychain custody (ADR-014) and DHT exchange (Milestone 4 follow-up).

@@ -144,11 +144,13 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
   (ADR-008) and document normalization/rebuild are not implemented.
 - Desktop CI verifies Linux only so far; macOS/Windows shell builds are
   unverified (no fake matrix).
-- Manifest CBOR uses struct-field ordering (consistent both sides);
-  strict RFC 8949 §4.2 canonical ordering + CDDL schemas arrive with the
-  Milestone 4 protocol crate. Identity passphrase custody is the interim
-  age-file (ADR-014 pending keychain decision). No shell UI for
-  manifests/sweeps yet (backend only).
+- Manifest CBOR is canonical (RFC 8949 §4.2 core deterministic, tested)
+  and CDDL schemas live in `protocols/`; protocol (catalog/transfer)
+  messages still use struct-order encoding pending the same treatment.
+  Identity passphrase custody is the interim age-file (ADR-014 pending
+  keychain decision). DHT/Kad discovery deliberately not implemented:
+  ADR-006 privacy design (DHT queries leak interests) must come first;
+  manual bootstrap + mDNS cover the verified two-node flows.
 - If registering an imported asset fails after the object was stored, an
   orphan object file may remain in the store (harmless, unreferenced;
   garbage collection belongs to a later milestone).

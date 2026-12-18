@@ -1,0 +1,18 @@
+; Transfer protocol /abc/transfer/1.0.0 (abc-protocol).
+; Asset data is capped at 100 MiB; frames at 110 MiB.
+
+#include "manifest.cddl"
+
+transfer-request = {
+  "version": 1,
+  "kind": { "GetAsset": { "cid": cid-text } },
+}
+
+transfer-response = {
+  "version": 1,
+  "kind": transfer-response-kind,
+}
+
+transfer-response-kind =
+  { "Asset": { "cid": cid-text, "data": bstr } } /
+  { "Error": { "message": text } }
