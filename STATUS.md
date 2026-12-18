@@ -100,6 +100,30 @@ decisions first.
   ed25519-dalek 3.0.0, ciborium 0.2.2 (+ lopdf 0.48.0, zip 9.10.0,
   age 0.13.0 from the previous block).
 
+- [x] **Milestones 4–5 — P2P foundation + distributed catalog** (18/12/2026):
+  new `abc-protocol` (versioned CBOR catalog/transfer messages, size
+  limits) and `abc-network` (libp2p node; identity derived from the local
+  Ed25519 identity; announce-on-connect, catalog query with TTL records
+  and §17 state derivation, verified transfer gating on
+  consent+rights). Two-node in-process test: discover → query → fetch →
+  verify → store → restart-recover; non-distributable assets refused.
+  Real PC↔NAS transfer over Tailscale via the musl demo binary recorded
+  in `docs/NETWORK.md` once run.
+- [x] **Milestone 6 — preservation engine (core)** (18/12/2026): new
+  `abc-preservation` crate — deterministic explainable risk assessment
+  (verified independent copies only; announcements/reservations never
+  count, quota + pin rules) and the task state machine
+  (`Accepted` never transitions directly to `Verified`). ADR-009
+  diversity definition still pending owner decision.
+- [x] **Milestone 7 — signed community collections (core)** (18/12/2026):
+  `CollectionEnvelope` sign/verify in abc-metadata; library export of a
+  signed collection (asset CIDs) and verified local import on another
+  instance (unknown CIDs skipped+counted, tamper rejected).
+- [x] **Milestone 8 — private sync (core)** (18/12/2026): age-encrypted
+  sync bundle export/import between instances (metadata only,
+  last-write-wins by `updated_at`; asset bytes move via M4 transfer).
+  Pairing/revocation pending ADR-010/014 design.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).

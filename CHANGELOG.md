@@ -30,6 +30,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (Milestones 4–8 cores, 2026-12-18)
+
+- `abc-protocol` + `abc-network`: libp2p node, catalog announce/query
+  with signed manifests, verified CID transfer; two-node test +
+  PC↔NAS-over-Tailscale manual demo.
+- `abc-preservation`: deterministic risk assessment + task state machine.
+- Signed community collections (export/import with verification).
+- Age-encrypted private sync bundles (metadata, last-write-wins).
+
 ### Added (Milestone 3, 2026-12-18)
 
 - Signed manifests (`abc-metadata`: CBOR + Ed25519), 1 MiB content

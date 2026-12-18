@@ -1,0 +1,14 @@
+[package]
+name = "abc-preservation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Preservation engine of P2P ABC (Milestone 6): deterministic, explainable risk assessment and task state machine. Announcements and reservations never count as replicas."
+
+[dependencies]
+abc-domain.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

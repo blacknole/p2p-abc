@@ -1016,6 +1016,20 @@ impl LibraryStore for SqliteLibrary {
         .next())
     }
 
+    fn set_distribution_consent(&self, asset_id: &AssetId, consent: bool) -> PortResult<()> {
+        let conn = lock(&self.conn)?;
+        let updated = conn
+            .execute(
+                "UPDATE digital_assets SET distribution_consent = ?2 WHERE id = ?1",
+                params![asset_id.to_string(), i64::from(consent)],
+            )
+            .map_err(db_err)?;
+        if updated == 0 {
+            return Err(PortError::not_found(format!("asset {asset_id}")));
+        }
+        Ok(())
+    }
+
     fn find_asset_by_cid(&self, cid: &Cid) -> PortResult<Option<DigitalAsset>> {
         let conn = lock(&self.conn)?;
         Ok(query_all(

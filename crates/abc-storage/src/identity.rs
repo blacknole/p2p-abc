@@ -116,6 +116,12 @@ impl LocalIdentity {
     pub fn verifying_key(&self) -> VerifyingKey {
         self.signing_key.verifying_key()
     }
+
+    /// Raw 32-byte seed for deriving protocol keypairs in-process
+    /// (e.g. libp2p identity). Never log or persist the returned value.
+    pub fn seed_bytes(&self) -> [u8; 32] {
+        self.signing_key.to_bytes()
+    }
 }
 
 impl Signer for LocalIdentity {

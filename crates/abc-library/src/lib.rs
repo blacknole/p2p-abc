@@ -23,6 +23,10 @@ use abc_domain::{
     ReadingProgress, ReadingStatus, RightsStatus, StorageClass, StorageObject, Tag,
     VerificationStatus, Visibility, Work, WorkId, WorkMerge, WorkMergeId, WorkType,
 };
+pub mod sync;
+
+pub use sync::{CollectionImportReport, SyncReport};
+
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::io::{Read, Write};
@@ -587,6 +591,13 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
 
     /// Recomputes the object hash and records the outcome in
     /// `storage_objects.verification_status` (integrity truth).
+    /// Explicit distribution consent gate (ADR-012): never implied by
+    /// import or possession; publishing also needs permitting rights.
+    pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
+        self.get_asset(asset_id)?;
+        Ok(self.store.set_distribution_consent(&asset_id, consent)?)
+    }
+
     pub fn verify_asset(&self, asset_id: AssetId) -> ServiceResult<bool> {
         let asset = self.get_asset(asset_id)?;
         let ok = self.objects.verify(&asset.cid)?;

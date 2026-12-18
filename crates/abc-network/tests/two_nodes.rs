@@ -1,0 +1,156 @@
+//! Milestone 4 acceptance (in-process): two independent nodes discover
+//! (manual bootstrap), announce/query a signed manifest, transfer the
+//! asset, verify CID+blocks, store it locally and recover it after a
+//! restart. The same flow runs between two machines in the node demo.
+
+use abc_domain::*;
+use abc_library::{CreateWorkRequest, ImportRequest, LibraryService, NewAuthor};
+use abc_metadata::verify_envelope;
+use abc_network::{spawn_node, NodeConfig};
+use abc_storage::{FileObjectStore, SqliteLibrary};
+use libp2p::Multiaddr;
+use std::time::Duration;
+
+const PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+
+fn seed_distributable(dir: &std::path::Path) -> Cid {
+    let service = LibraryService::new(
+        SqliteLibrary::open(dir.join("library.sqlite")).unwrap(),
+        FileObjectStore::new(dir.join("objects-store")).unwrap(),
+    );
+    let outcome = service
+        .import_document(ImportRequest {
+            data: PDF.to_vec(),
+            original_filename: "sistemas.pdf".to_string(),
+            work: CreateWorkRequest {
+                title: "Sistemas distribuidos".to_string(),
+                subtitle: None,
+                abstract_text: None,
+                publication_year: Some(2021),
+                language: Some("es".to_string()),
+                work_type: WorkType::Book,
+                authors: vec![NewAuthor {
+                    display_name: "Ada Lovelace".to_string(),
+                    given_name: None,
+                    family_name: None,
+                    orcid: None,
+                }],
+                identifiers: Vec::new(),
+            },
+            edition: None,
+            publisher: None,
+            publication_date: None,
+            manifestation_language: None,
+            rights_status: RightsStatus::PublicDomain,
+        })
+        .unwrap();
+    service
+        .set_distribution_consent(outcome.asset().id, true)
+        .unwrap();
+    outcome.asset().cid.clone()
+}
+
+fn config(dir: &std::path::Path) -> NodeConfig {
+    NodeConfig {
+        data_dir: dir.to_path_buf(),
+        passphrase: "test-passphrase-1234".to_string(),
+        listen_addr: Some("/ip4/127.0.0.1/tcp/0".parse().unwrap()),
+        bootstrap: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn two_nodes_announce_query_transfer_and_restart() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    let mut node_b = spawn_node(config(dir_b.path())).await.unwrap();
+    node_b.dial(addr_a_peer).await.unwrap();
+
+    // Query until A answers (connection + catalog query round-trip).
+    let mut envelope = None;
+    for _ in 0..50 {
+        if let Some(env) = node_b.query_catalog(&cid).await {
+            envelope = Some(env);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let envelope = envelope.expect("B must discover A's manifest via catalog query");
+    assert_eq!(envelope.manifest.cid, cid);
+    assert!(verify_envelope(&envelope), "manifest signature must verify");
+
+    let asset_id = node_b.fetch_asset(&envelope).await.unwrap();
+    assert_eq!(asset_id, envelope.manifest.asset_id);
+    let local = node_b.find_local_asset(&cid).await.unwrap();
+    assert_eq!(local.id, asset_id);
+    assert!(
+        !local.distribution_consent,
+        "received assets never auto-share"
+    );
+
+    node_b.shutdown().await;
+
+    // Restart B: the transferred asset is recovered from local storage.
+    let mut node_b2 = spawn_node(config(dir_b.path())).await.unwrap();
+    let recovered = node_b2.find_local_asset(&cid).await.unwrap();
+    assert_eq!(recovered.cid, cid);
+    node_b2.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn non_distributable_asset_is_refused() {
+    // Same asset but consent left false on A: catalog query may still
+    // answer NotFound (A only announces distributable assets) and a
+    // direct fetch is refused by the transfer handler.
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cid = {
+        let service = LibraryService::new(
+            SqliteLibrary::open(dir_a.path().join("library.sqlite")).unwrap(),
+            FileObjectStore::new(dir_a.path().join("objects-store")).unwrap(),
+        );
+        let outcome = service
+            .import_document(ImportRequest {
+                data: PDF.to_vec(),
+                original_filename: "privado.pdf".to_string(),
+                work: CreateWorkRequest {
+                    title: "Privado".to_string(),
+                    subtitle: None,
+                    abstract_text: None,
+                    publication_year: None,
+                    language: None,
+                    work_type: WorkType::Book,
+                    authors: Vec::new(),
+                    identifiers: Vec::new(),
+                },
+                edition: None,
+                publisher: None,
+                publication_date: None,
+                manifestation_language: None,
+                rights_status: RightsStatus::Private,
+            })
+            .unwrap();
+        outcome.asset().cid.clone()
+    };
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+    let mut node_b = spawn_node(config(dir_b.path())).await.unwrap();
+    node_b.dial(addr_a_peer).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let queried = node_b.query_catalog(&cid).await;
+    assert!(queried.is_none(), "private asset must not be announced");
+    assert!(node_b.find_local_asset(&cid).await.is_none());
+
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}

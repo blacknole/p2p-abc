@@ -1,0 +1,379 @@
+//! Wire message types of P2P Academic & Book Commons (Milestone 4).
+//!
+//! Handbook §14–§15: every message carries a protocol version, is encoded
+//! as CBOR, and is validated (version, size limits, field shapes) before
+//! use. This crate is deliberately independent of libp2p — the network
+//! crate maps these types onto `/abc/catalog/1.0.0` and
+//! `/abc/transfer/1.0.0` request-response protocols.
+//!
+//! Trust rules (AGENTS.md §11): peer metadata is never trusted — catalog
+//! envelopes must pass `abc_metadata::verify_envelope` at the receiver,
+//! and transferred bytes must hash back to the requested CID (and block
+//! digests) before entering storage.
+
+#![forbid(unsafe_code)]
+
+use abc_domain::Cid;
+use abc_metadata::ManifestEnvelope;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const CATALOG_PROTOCOL: &str = "/abc/catalog/1.0.0";
+pub const TRANSFER_PROTOCOL: &str = "/abc/transfer/1.0.0";
+/// Hard cap for any single frame (asset bytes + overhead).
+pub const MAX_FRAME_BYTES: usize = 110 * 1024 * 1024;
+/// Cap for asset payloads inside transfer responses.
+pub const MAX_ASSET_BYTES: usize = 100 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProtocolError {
+    UnsupportedVersion(u32),
+    TooLarge { actual: usize, limit: usize },
+    InvalidCid(String),
+    Decode(String),
+    Encode(String),
+    InvalidMessage(String),
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version {v}"),
+            Self::TooLarge { actual, limit } => {
+                write!(f, "frame of {actual} bytes exceeds limit {limit}")
+            }
+            Self::InvalidCid(s) => write!(f, "invalid CID in message: {s}"),
+            Self::Decode(s) => write!(f, "CBOR decode failed: {s}"),
+            Self::Encode(s) => write!(f, "CBOR encode failed: {s}"),
+            Self::InvalidMessage(s) => write!(f, "invalid message: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+pub type ProtocolResult<T> = Result<T, ProtocolError>;
+
+fn check_version(version: u32) -> ProtocolResult<()> {
+    if version == PROTOCOL_VERSION {
+        Ok(())
+    } else {
+        Err(ProtocolError::UnsupportedVersion(version))
+    }
+}
+
+fn check_cid(cid: &str) -> ProtocolResult<()> {
+    Cid::new(cid.to_string()).map_err(|_| ProtocolError::InvalidCid(cid.to_string()))?;
+    Ok(())
+}
+
+fn encode<T: Serialize>(value: &T) -> ProtocolResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(value, &mut bytes)
+        .map_err(|e| ProtocolError::Encode(e.to_string()))?;
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(ProtocolError::TooLarge {
+            actual: bytes.len(),
+            limit: MAX_FRAME_BYTES,
+        });
+    }
+    Ok(bytes)
+}
+
+fn decode<T>(bytes: &[u8]) -> ProtocolResult<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(ProtocolError::TooLarge {
+            actual: bytes.len(),
+            limit: MAX_FRAME_BYTES,
+        });
+    }
+    ciborium::de::from_reader(bytes).map_err(|e| ProtocolError::Decode(e.to_string()))
+}
+
+// --- Catalog ---
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CatalogRequestKind {
+    Announce { envelope: ManifestEnvelope },
+    Query { cid: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogRequest {
+    pub version: u32,
+    pub kind: CatalogRequestKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CatalogResponseKind {
+    Ack,
+    Found { envelope: ManifestEnvelope },
+    NotFound,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogResponse {
+    pub version: u32,
+    pub kind: CatalogResponseKind,
+}
+
+impl CatalogRequest {
+    pub fn announce(envelope: ManifestEnvelope) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogRequestKind::Announce { envelope },
+        }
+    }
+
+    pub fn query(cid: &Cid) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogRequestKind::Query {
+                cid: cid.to_string(),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        match &self.kind {
+            CatalogRequestKind::Announce { envelope } => {
+                check_cid(envelope.manifest.cid.as_str())?;
+                Ok(())
+            }
+            CatalogRequestKind::Query { cid } => check_cid(cid),
+        }
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+impl CatalogResponse {
+    pub fn ack() -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogResponseKind::Ack,
+        }
+    }
+
+    pub fn found(envelope: ManifestEnvelope) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogResponseKind::Found { envelope },
+        }
+    }
+
+    pub fn not_found() -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogResponseKind::NotFound,
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        if let CatalogResponseKind::Found { envelope } = &self.kind {
+            check_cid(envelope.manifest.cid.as_str())?;
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+// --- Transfer ---
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferRequestKind {
+    GetAsset { cid: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferRequest {
+    pub version: u32,
+    pub kind: TransferRequestKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferResponseKind {
+    Asset { cid: String, data: Vec<u8> },
+    Error { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferResponse {
+    pub version: u32,
+    pub kind: TransferResponseKind,
+}
+
+impl TransferRequest {
+    pub fn get_asset(cid: &Cid) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TransferRequestKind::GetAsset {
+                cid: cid.to_string(),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        match &self.kind {
+            TransferRequestKind::GetAsset { cid } => check_cid(cid),
+        }
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+impl TransferResponse {
+    pub fn asset(cid: &Cid, data: Vec<u8>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TransferResponseKind::Asset {
+                cid: cid.to_string(),
+                data,
+            },
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TransferResponseKind::Error {
+                message: message.into(),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        if let TransferResponseKind::Asset { cid, data } = &self.kind {
+            check_cid(cid)?;
+            if data.len() > MAX_ASSET_BYTES {
+                return Err(ProtocolError::TooLarge {
+                    actual: data.len(),
+                    limit: MAX_ASSET_BYTES,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abc_domain::{AssetFormat, ManifestationId, WorkId};
+    use abc_metadata::{build_manifest, BuildManifestRequest};
+
+    fn envelope(cid: &Cid) -> ManifestEnvelope {
+        ManifestEnvelope {
+            manifest: build_manifest(BuildManifestRequest {
+                work_id: WorkId::new_v7(),
+                manifestation_id: ManifestationId::new_v7(),
+                asset_id: abc_domain::AssetId::new_v7(),
+                cid: cid.clone(),
+                format: AssetFormat::Pdf,
+                size_bytes: 3,
+                blocks: Vec::new(),
+                created_at: 1_700_000_000,
+            }),
+            signer_public_key: "ab".repeat(32),
+            signature: "cd".repeat(64),
+        }
+    }
+
+    #[test]
+    fn catalog_roundtrip_and_validation() {
+        let cid = Cid::new("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevvtgnuhu3a").unwrap();
+        let request = CatalogRequest::announce(envelope(&cid));
+        let decoded = CatalogRequest::decode(&request.encode().unwrap()).unwrap();
+        assert_eq!(decoded, request);
+
+        let query = CatalogRequest::query(&cid);
+        assert_eq!(
+            CatalogRequest::decode(&query.encode().unwrap()).unwrap(),
+            query
+        );
+
+        let mut bad_version = query.clone();
+        bad_version.version = 99;
+        assert!(matches!(
+            bad_version.encode(),
+            Err(ProtocolError::UnsupportedVersion(99))
+        ));
+
+        let bad_cid = CatalogRequest {
+            version: PROTOCOL_VERSION,
+            kind: CatalogRequestKind::Query {
+                cid: "not-a-cid".to_string(),
+            },
+        };
+        assert!(matches!(
+            bad_cid.encode(),
+            Err(ProtocolError::InvalidCid(_))
+        ));
+    }
+
+    #[test]
+    fn transfer_roundtrip_and_oversize_rejected() {
+        let cid = Cid::new("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevvtgnuhu3a").unwrap();
+        let response = TransferResponse::asset(&cid, b"abc".to_vec());
+        assert_eq!(
+            TransferResponse::decode(&response.encode().unwrap()).unwrap(),
+            response
+        );
+        let oversized = TransferResponse::asset(&cid, vec![0u8; MAX_ASSET_BYTES + 1]);
+        assert!(matches!(
+            oversized.validate(),
+            Err(ProtocolError::TooLarge { .. })
+        ));
+        assert!(matches!(
+            TransferResponse::decode(b"not cbor"),
+            Err(ProtocolError::Decode(_))
+        ));
+    }
+}

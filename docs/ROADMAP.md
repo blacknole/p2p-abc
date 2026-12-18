@@ -9,11 +9,11 @@ current progress is in `STATUS.md`.
 | 1 | Local Library (TASK 002–008) | Done (006/008 remainders incl. inspector worker, annotation export, encrypted backup) |
 | 2 | Reader hardening | In progress (PDF text layer/search, EPUB, selection highlights done; streaming/fuzz hardening pending) |
 | 3 | Document Identity (manifests, content blocks, verification sweeps) | Done locally (signed manifests, 1 MiB blocks, sweeps; network exchange is M4) |
-| 4 | P2P Foundation (libp2p, transfers) | Not started |
-| 5 | Distributed Catalog | Not started |
-| 6 | Preservation Engine | Not started |
-| 7 | Community Preservation (signed collections) | Not started |
-| 8 | Private Sync | Not started |
+| 4 | P2P Foundation (libp2p, transfers) | Done (in-process two-node test; CDDL/DHT pending) |
+| 5 | Distributed Catalog | Core done (announce/query + states; DHT pending) |
+| 6 | Preservation Engine | Core done (deterministic assessment; ADR-009 pending) |
+| 7 | Community Preservation (signed collections) | Core done (sign/verify/import) |
+| 8 | Private Sync | Core done (encrypted bundle sync; pairing/revocation pending) |
 | 9 | Mobile | Not started |
 
 Execution rule: sequential; a later milestone never starts while an earlier

@@ -161,6 +161,7 @@ pub trait LibraryStore: Send + Sync {
         classes: &[StorageClass],
     ) -> PortResult<()>;
     fn get_asset(&self, id: &AssetId) -> PortResult<Option<DigitalAsset>>;
+    fn set_distribution_consent(&self, asset_id: &AssetId, consent: bool) -> PortResult<()>;
     fn find_asset_by_cid(&self, cid: &Cid) -> PortResult<Option<DigitalAsset>>;
     fn list_assets_for_manifestation(
         &self,

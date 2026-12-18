@@ -164,7 +164,56 @@ pub fn verify_envelope(envelope: &ManifestEnvelope) -> bool {
     let Ok(payload) = encode_manifest(&envelope.manifest) else {
         return false;
     };
-    let Ok(public_key) = hex_decode(&envelope.signer_public_key) else {
+    verify_signature_hex(&payload, &envelope.signer_public_key, &envelope.signature)
+}
+
+/// Signed community collection (Milestone 7): a named, versioned list of
+/// content IDs. Signing proves origin; importing still validates every
+/// item locally and never grants access to the signer's library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionManifest {
+    pub version: u32,
+    pub name: String,
+    pub items: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionEnvelope {
+    pub manifest: CollectionManifest,
+    pub signer_public_key: String,
+    pub signature: String,
+}
+
+pub fn encode_collection(manifest: &CollectionManifest) -> PortResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(manifest, &mut bytes)
+        .map_err(|e| PortError::storage(format!("collection CBOR encode: {e}")))?;
+    Ok(bytes)
+}
+
+pub fn sign_collection(
+    manifest: &CollectionManifest,
+    signer: &dyn Signer,
+) -> PortResult<CollectionEnvelope> {
+    let payload = encode_collection(manifest)?;
+    let signature = signer.sign(&payload)?;
+    Ok(CollectionEnvelope {
+        manifest: manifest.clone(),
+        signer_public_key: signer.public_key_hex(),
+        signature: hex_encode(&signature),
+    })
+}
+
+pub fn verify_collection_envelope(envelope: &CollectionEnvelope) -> bool {
+    let Ok(payload) = encode_collection(&envelope.manifest) else {
+        return false;
+    };
+    verify_signature_hex(&payload, &envelope.signer_public_key, &envelope.signature)
+}
+
+fn verify_signature_hex(payload: &[u8], public_key_hex: &str, signature_hex: &str) -> bool {
+    let Ok(public_key) = hex_decode(public_key_hex) else {
         return false;
     };
     let Ok(public_key_bytes) = <[u8; 32]>::try_from(public_key.as_slice()) else {
@@ -173,14 +222,14 @@ pub fn verify_envelope(envelope: &ManifestEnvelope) -> bool {
     let Ok(verifying_key) = VerifyingKey::from_bytes(&public_key_bytes) else {
         return false;
     };
-    let Ok(signature_bytes) = hex_decode(&envelope.signature) else {
+    let Ok(signature_bytes) = hex_decode(signature_hex) else {
         return false;
     };
     let Ok(signature_bytes) = <[u8; 64]>::try_from(signature_bytes.as_slice()) else {
         return false;
     };
     let signature = Signature::from_bytes(&signature_bytes);
-    verifying_key.verify(&payload, &signature).is_ok()
+    verifying_key.verify(payload, &signature).is_ok()
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

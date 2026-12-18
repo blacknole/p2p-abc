@@ -272,6 +272,16 @@ impl LibraryStore for InMemoryLibrary {
         Ok(self.lock()?.assets.get(id).cloned())
     }
 
+    fn set_distribution_consent(&self, asset_id: &AssetId, consent: bool) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        let asset = inner
+            .assets
+            .get_mut(asset_id)
+            .ok_or_else(|| PortError::not_found(format!("asset {asset_id}")))?;
+        asset.distribution_consent = consent;
+        Ok(())
+    }
+
     fn find_asset_by_cid(&self, cid: &Cid) -> PortResult<Option<DigitalAsset>> {
         let inner = self.lock()?;
         Ok(inner.assets.values().find(|a| &a.cid == cid).cloned())
