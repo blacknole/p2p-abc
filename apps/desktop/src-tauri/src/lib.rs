@@ -555,6 +555,16 @@ async fn dht_lookup(state: tauri::State<'_, AppState>, cid: String) -> Result<Ve
         .collect())
 }
 
+/// Discovery-only title search over connected peers (no downloads).
+#[tauri::command]
+async fn network_search_title(
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<Vec<abc_network::NetworkTitleHit>, String> {
+    let handle = wait_node(&state).await?;
+    Ok(handle.search_by_title(&text).await)
+}
+
 #[tauri::command]
 fn own_public_key(state: tauri::State<'_, AppState>) -> String {
     state.identity.public_key_hex()
@@ -713,6 +723,7 @@ pub fn run() {
             node_status,
             preservation_pass,
             dht_lookup,
+            network_search_title,
             own_public_key,
             sync_push
         ])

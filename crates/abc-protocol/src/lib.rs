@@ -102,10 +102,36 @@ where
 
 // --- Catalog ---
 
+/// Maximum hits returned for one title search.
+pub const MAX_TITLE_RESULTS: usize = 20;
+/// Maximum title-query text (bytes).
+pub const MAX_TITLE_QUERY_BYTES: usize = 512;
+/// Maximum announced title length (bytes) in a title hit.
+pub const MAX_TITLE_BYTES: usize = 512;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogRequestKind {
-    Announce { envelope: ManifestEnvelope },
-    Query { cid: String },
+    Announce {
+        envelope: ManifestEnvelope,
+    },
+    Query {
+        cid: String,
+    },
+    /// Discovery by (sub)title text, direct to connected peers only
+    /// (never DHT: title queries would leak reading interests).
+    /// Returns announcements only — no asset bytes move.
+    QueryTitle {
+        text: String,
+    },
+}
+
+/// One title-search hit: the announcing node's local title for the
+/// work (peer-claimed metadata, never bibliographic truth) plus its
+/// signed manifest envelope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogTitleHit {
+    pub title: String,
+    pub envelope: ManifestEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +144,7 @@ pub struct CatalogRequest {
 pub enum CatalogResponseKind {
     Ack,
     Found { envelope: ManifestEnvelope },
+    FoundList { results: Vec<CatalogTitleHit> },
     NotFound,
 }
 
@@ -144,6 +171,15 @@ impl CatalogRequest {
         }
     }
 
+    pub fn query_title(text: &str) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogRequestKind::QueryTitle {
+                text: text.to_string(),
+            },
+        }
+    }
+
     pub fn validate(&self) -> ProtocolResult<()> {
         check_version(self.version)?;
         match &self.kind {
@@ -152,6 +188,14 @@ impl CatalogRequest {
                 Ok(())
             }
             CatalogRequestKind::Query { cid } => check_cid(cid),
+            CatalogRequestKind::QueryTitle { text } => {
+                if text.trim().is_empty() || text.len() > MAX_TITLE_QUERY_BYTES {
+                    return Err(ProtocolError::InvalidMessage(
+                        "title query must be 1..=512 bytes".to_string(),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -182,6 +226,13 @@ impl CatalogResponse {
         }
     }
 
+    pub fn found_list(results: Vec<CatalogTitleHit>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: CatalogResponseKind::FoundList { results },
+        }
+    }
+
     pub fn not_found() -> Self {
         Self {
             version: PROTOCOL_VERSION,
@@ -191,8 +242,26 @@ impl CatalogResponse {
 
     pub fn validate(&self) -> ProtocolResult<()> {
         check_version(self.version)?;
-        if let CatalogResponseKind::Found { envelope } = &self.kind {
-            check_cid(envelope.manifest.cid.as_str())?;
+        match &self.kind {
+            CatalogResponseKind::Found { envelope } => {
+                check_cid(envelope.manifest.cid.as_str())?;
+            }
+            CatalogResponseKind::FoundList { results } => {
+                if results.len() > MAX_TITLE_RESULTS {
+                    return Err(ProtocolError::InvalidMessage(format!(
+                        "title results exceed cap of {MAX_TITLE_RESULTS}"
+                    )));
+                }
+                for hit in results {
+                    if hit.title.is_empty() || hit.title.len() > MAX_TITLE_BYTES {
+                        return Err(ProtocolError::InvalidMessage(
+                            "title hit title must be 1..=512 bytes".to_string(),
+                        ));
+                    }
+                    check_cid(hit.envelope.manifest.cid.as_str())?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -461,6 +530,44 @@ mod tests {
         assert!(matches!(
             bad_cid.encode(),
             Err(ProtocolError::InvalidCid(_))
+        ));
+    }
+
+    #[test]
+    fn title_search_roundtrip_and_validation() {
+        let cid = Cid::new("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevvtgnuhu3a").unwrap();
+        let request = CatalogRequest::query_title("sistemas");
+        assert_eq!(
+            CatalogRequest::decode(&request.encode().unwrap()).unwrap(),
+            request
+        );
+        let response = CatalogResponse::found_list(vec![CatalogTitleHit {
+            title: "Sistemas distribuidos".to_string(),
+            envelope: envelope(&cid),
+        }]);
+        assert_eq!(
+            CatalogResponse::decode(&response.encode().unwrap()).unwrap(),
+            response
+        );
+
+        for bad_text in ["", "   ", &"x".repeat(513)] {
+            let bad = CatalogRequest::query_title(bad_text);
+            assert!(matches!(
+                bad.encode(),
+                Err(ProtocolError::InvalidMessage(_))
+            ));
+        }
+        let too_many = CatalogResponse::found_list(
+            (0..=MAX_TITLE_RESULTS)
+                .map(|_| CatalogTitleHit {
+                    title: "t".to_string(),
+                    envelope: envelope(&cid),
+                })
+                .collect(),
+        );
+        assert!(matches!(
+            too_many.encode(),
+            Err(ProtocolError::InvalidMessage(_))
         ));
     }
 

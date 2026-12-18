@@ -19,16 +19,16 @@
 use crate::codec::CborCodec;
 use abc_application::{LibraryStore, ObjectStore, Signer};
 use abc_domain::{
-    AssetId, Cid, DigitalAsset, Manifestation, ProcessingStatus, RightsStatus, StorageClass,
-    StorageObject, VerificationStatus, Work, WorkType,
+    AssetFormat, AssetId, Cid, DigitalAsset, Manifestation, ProcessingStatus, RightsStatus,
+    StorageClass, StorageObject, VerificationStatus, Work, WorkType,
 };
 use abc_library::LibraryService;
 use abc_library::SyncReport;
 use abc_metadata::{verify_envelope, ManifestEnvelope};
 use abc_preservation::{assess, Decision, PreservationInput};
 use abc_protocol::{
-    CatalogRequest, CatalogResponse, SyncRequest, SyncResponse, TransferRequest, TransferResponse,
-    CATALOG_PROTOCOL, SYNC_PROTOCOL, TRANSFER_PROTOCOL,
+    CatalogRequest, CatalogResponse, CatalogTitleHit, SyncRequest, SyncResponse, TransferRequest,
+    TransferResponse, CATALOG_PROTOCOL, MAX_TITLE_RESULTS, SYNC_PROTOCOL, TRANSFER_PROTOCOL,
 };
 use abc_storage::{cid_for_bytes, sha256_hex, FileObjectStore, LocalIdentity, SqliteLibrary};
 use futures::StreamExt;
@@ -126,6 +126,18 @@ pub struct NodeConfig {
 }
 
 /// Outcome of one preservation pass over the catalog (Milestone 6).
+/// One discovery-only title-search hit (no bytes downloaded). The
+/// title is the announcing node's claim; the envelope is signed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct NetworkTitleHit {
+    pub title: String,
+    pub cid: String,
+    pub format: AssetFormat,
+    pub size_bytes: u64,
+    pub signer_public_key: String,
+    pub envelope: ManifestEnvelope,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PreservationPassReport {
     pub considered: usize,
@@ -139,6 +151,10 @@ enum NodeCommand {
     Query {
         cid: Cid,
         reply: oneshot::Sender<Option<ManifestEnvelope>>,
+    },
+    QueryTitle {
+        text: String,
+        reply: oneshot::Sender<Vec<NetworkTitleHit>>,
     },
     Fetch {
         envelope: ManifestEnvelope,
@@ -208,6 +224,32 @@ impl NodeHandle {
             .ok()?
             .ok()
             .flatten()
+    }
+
+    /// Discovery-only title search over connected peers: returns
+    /// announced hits (title + signed envelope) without downloading
+    /// any asset bytes. Empty text or no peers yields no hits.
+    pub async fn search_by_title(&self, text: &str) -> Vec<NetworkTitleHit> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::QueryTitle {
+                text: text.to_string(),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        tokio::time::timeout(Duration::from_secs(15), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
     }
 
     pub async fn fetch_asset(&self, envelope: &ManifestEnvelope) -> Result<AssetId, String> {
@@ -438,6 +480,34 @@ struct PendingFetch {
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
+/// Aggregates one title search across all connected peers.
+struct PendingTitleSearch {
+    reply: Option<oneshot::Sender<Vec<NetworkTitleHit>>>,
+    remaining: usize,
+    hits: Vec<NetworkTitleHit>,
+}
+
+fn finish_title_search(pending: &mut Option<PendingTitleSearch>) {
+    let done = pending
+        .as_ref()
+        .map(|search| search.remaining == 0)
+        .unwrap_or(false);
+    if !done {
+        return;
+    }
+    let search = pending.take().expect("checked above");
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut hits = Vec::new();
+    for hit in search.hits {
+        if seen.insert(hit.cid.clone()) {
+            hits.push(hit);
+        }
+    }
+    if let Some(reply) = search.reply {
+        let _ = reply.send(hits);
+    }
+}
+
 /// Manifests of all locally held assets. Under the free-distribution
 /// policy (ADR-012 addendum) there is no consent/rights gate:
 /// every asset is announced and provided.
@@ -653,6 +723,9 @@ pub async fn spawn_node(
             OutboundRequestId,
             oneshot::Sender<Option<ManifestEnvelope>>,
         > = HashMap::new();
+        let mut pending_title_search: Option<PendingTitleSearch> = None;
+        let mut title_request_ids: std::collections::HashSet<OutboundRequestId> =
+            std::collections::HashSet::new();
         let mut pending_fetches: HashMap<OutboundRequestId, PendingFetch> = HashMap::new();
         let mut observations: HashMap<Cid, HashMap<String, (i64, PeerId)>> = HashMap::new();
         let mut preservation_queue: VecDeque<ManifestEnvelope> = VecDeque::new();
@@ -703,6 +776,26 @@ pub async fn spawn_node(
                                     pending_queries.insert(id, reply);
                                 }
                                 None => { let _ = reply.send(None); }
+                            }
+                        }
+                        NodeCommand::QueryTitle { text, reply } => {
+                            if text.trim().is_empty() || pending_title_search.is_some() {
+                                let _ = reply.send(Vec::new());
+                            } else {
+                                let peers: Vec<PeerId> = swarm.connected_peers().cloned().collect();
+                                if peers.is_empty() {
+                                    let _ = reply.send(Vec::new());
+                                } else {
+                                    pending_title_search = Some(PendingTitleSearch {
+                                        reply: Some(reply),
+                                        remaining: peers.len(),
+                                        hits: Vec::new(),
+                                    });
+                                    for peer in peers {
+                                        let id = swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::query_title(&text));
+                                        title_request_ids.insert(id);
+                                    }
+                                }
                             }
                         }
                         NodeCommand::Fetch { envelope, reply } => {
@@ -931,7 +1024,32 @@ pub async fn spawn_node(
                                         handle_catalog_request(&node_service, &node_identity, &mut catalog, &mut observations, peer, request, channel, swarm.behaviour_mut());
                                     }
                                     Message::Response { request_id, response } => {
-                                        if let Some(reply) = pending_queries.remove(&request_id) {
+                                        if title_request_ids.remove(&request_id) {
+                                            if let abc_protocol::CatalogResponseKind::FoundList { results } = response.kind {
+                                                for hit in results {
+                                                    if !verify_envelope(&hit.envelope) {
+                                                        continue;
+                                                    }
+                                                    let env = hit.envelope;
+                                                    observations.entry(env.manifest.cid.clone()).or_default().insert(env.signer_public_key.clone(), (abc_library::now_secs(), peer));
+                                                    catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), true));
+                                                    if let Some(search) = pending_title_search.as_mut() {
+                                                        search.hits.push(NetworkTitleHit {
+                                                            title: hit.title,
+                                                            cid: env.manifest.cid.to_string(),
+                                                            format: env.manifest.format,
+                                                            size_bytes: env.manifest.size_bytes,
+                                                            signer_public_key: env.signer_public_key.clone(),
+                                                            envelope: env,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                            if let Some(search) = pending_title_search.as_mut() {
+                                                search.remaining = search.remaining.saturating_sub(1);
+                                            }
+                                            finish_title_search(&mut pending_title_search);
+                                        } else if let Some(reply) = pending_queries.remove(&request_id) {
                                             let found = match response.kind {
                                                 abc_protocol::CatalogResponseKind::Found { envelope } => Some(envelope),
                                                 _ => None,
@@ -945,7 +1063,12 @@ pub async fn spawn_node(
                                     }
                                 },
                                 request_response::Event::OutboundFailure { request_id, .. } => {
-                                    if let Some(reply) = pending_queries.remove(&request_id) {
+                                    if title_request_ids.remove(&request_id) {
+                                        if let Some(search) = pending_title_search.as_mut() {
+                                            search.remaining = search.remaining.saturating_sub(1);
+                                        }
+                                        finish_title_search(&mut pending_title_search);
+                                    } else if let Some(reply) = pending_queries.remove(&request_id) {
                                         let _ = reply.send(None);
                                     }
                                 }
@@ -1195,6 +1318,25 @@ fn handle_catalog_request(
                 Some(envelope) => CatalogResponse::found(envelope),
                 None => CatalogResponse::not_found(),
             }
+        }
+        CatalogRequestKind::QueryTitle { text } => {
+            // Discovery only: match announced works by our local title
+            // for the envelope's work. No bytes move.
+            let needle = text.trim().to_lowercase();
+            let mut results: Vec<CatalogTitleHit> = Vec::new();
+            for envelope in local_envelopes(service, identity) {
+                let title = service
+                    .get_work(envelope.manifest.work_id)
+                    .map(|bundle| bundle.work.title)
+                    .unwrap_or_default();
+                if title.to_lowercase().contains(&needle) {
+                    results.push(CatalogTitleHit { title, envelope });
+                    if results.len() >= MAX_TITLE_RESULTS {
+                        break;
+                    }
+                }
+            }
+            CatalogResponse::found_list(results)
         }
     };
     let _ = behaviour.catalog.send_response(channel, response);

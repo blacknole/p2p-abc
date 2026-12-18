@@ -62,6 +62,14 @@ interface Collection {
   name: string;
 }
 
+interface NetworkTitleHit {
+  title: string;
+  cid: string;
+  format: string;
+  size_bytes: number;
+  signer_public_key: string;
+}
+
 interface NormalizationReport {
   asset_id: string;
   source_asset_id: string;
@@ -171,6 +179,10 @@ function App() {
   const [sweepMsg, setSweepMsg] = useState<string | null>(null);
   const [manifestMsg, setManifestMsg] = useState<string | null>(null);
   const [normalizeMsg, setNormalizeMsg] = useState<string | null>(null);
+  const [netQuery, setNetQuery] = useState("");
+  const [netResults, setNetResults] = useState<NetworkTitleHit[]>([]);
+  const [netMsg, setNetMsg] = useState<string | null>(null);
+  const [netSearching, setNetSearching] = useState(false);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
@@ -308,6 +320,28 @@ function App() {
       );
     } catch (error) {
       setManifestMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function searchNetwork() {
+    if (!netQuery.trim()) return;
+    setNetSearching(true);
+    setNetMsg(null);
+    try {
+      const hits = await invoke<NetworkTitleHit[]>("network_search_title", {
+        text: netQuery.trim(),
+      });
+      setNetResults(hits);
+      setNetMsg(
+        hits.length > 0
+          ? `${hits.length} anuncio(s) en la red (sin descargar).`
+          : "Ningún nodo conectado anuncia ese título.",
+      );
+    } catch (error) {
+      setNetResults([]);
+      setNetMsg(`Error: ${String(error)}`);
+    } finally {
+      setNetSearching(false);
     }
   }
 
@@ -709,6 +743,41 @@ function App() {
           </label>
         </div>
         {importMsg && <p role="status">{importMsg}</p>}
+      </section>
+
+      <section aria-label="Buscar en la red">
+        <h2>Buscar en la red por nombre</h2>
+        <p className="meta">
+          Solo descubrimiento: pregunta a los nodos conectados qué
+          anuncian con ese título. No descarga ningún archivo.
+        </p>
+        <div className="row">
+          <label>
+            Título o parte del título
+            <input
+              type="search"
+              value={netQuery}
+              onChange={(e) => setNetQuery(e.currentTarget.value)}
+              placeholder="Ej.: preservacion"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={netSearching || !netQuery.trim()}
+            onClick={() => void searchNetwork()}
+          >
+            {netSearching ? "Buscando…" : "Buscar en la red"}
+          </button>
+        </div>
+        {netMsg && <p role="status">{netMsg}</p>}
+        <ul>
+          {netResults.map((hit) => (
+            <li key={hit.cid}>
+              <strong>{hit.title}</strong> · {hit.format} ·{" "}
+              {hit.size_bytes} bytes · CID {hit.cid.slice(0, 16)}…
+            </li>
+          ))}
+        </ul>
       </section>
 
       <section aria-label="Obras">

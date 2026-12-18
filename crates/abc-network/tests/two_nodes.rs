@@ -481,3 +481,44 @@ async fn dht_lookup_finds_provider_via_intermediate_node_three_nodes() {
     node_b.shutdown().await;
     node_a.shutdown().await;
 }
+
+#[tokio::test]
+async fn title_search_finds_announced_work_without_downloading() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    let mut node_b = spawn_node(config(dir_b.path())).await.unwrap();
+    node_b.dial(addr_a_peer).await.unwrap();
+
+    // Poll until B can search A's announcements by title text.
+    let mut hits = Vec::new();
+    for _ in 0..50 {
+        hits = node_b.search_by_title("sistemas").await;
+        if !hits.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(hits.len(), 1, "expected one title hit, got {hits:?}");
+    assert_eq!(hits[0].cid, cid.to_string());
+    assert!(
+        hits[0].title.to_lowercase().contains("sistemas"),
+        "hit title: {}",
+        hits[0].title
+    );
+    // Discovery only: nothing was downloaded.
+    assert!(node_b.find_local_asset(&cid).await.is_none());
+
+    // Non-matching text and empty text yield no hits.
+    assert!(node_b.search_by_title("zzz-inexistente").await.is_empty());
+    assert!(node_b.search_by_title("   ").await.is_empty());
+    assert!(node_b.find_local_asset(&cid).await.is_none());
+
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}
