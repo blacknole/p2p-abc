@@ -13,8 +13,8 @@
 #![forbid(unsafe_code)]
 
 use abc_application::{
-    AuthorEntry, LibraryStore, ObjectStore, PortError, SearchFilters, SearchIndex, StoredObject,
-    WorkBundle,
+    AuthorEntry, LibraryStore, ObjectStore, PortError, SearchFilters, SearchIndex, Signer,
+    StoredObject, WorkBundle,
 };
 use abc_domain::{
     normalize_language, Annotation, AnnotationId, AnnotationType, AssetFormat, AssetId, Author,
@@ -23,9 +23,15 @@ use abc_domain::{
     ReadingProgress, ReadingStatus, RightsStatus, StorageClass, StorageObject, Tag,
     VerificationStatus, Visibility, Work, WorkId, WorkMerge, WorkMergeId, WorkType,
 };
+pub mod sync;
+
+pub use sync::{CollectionImportReport, SyncReport};
+
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum accepted import size (100 MiB).
 pub const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
@@ -151,6 +157,22 @@ impl ImportOutcome {
     }
 }
 
+/// One object outcome of a verification sweep.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SweepEntry {
+    pub cid: Cid,
+    pub status: VerificationStatus,
+}
+
+/// Result of [`LibraryService::verification_sweep`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SweepReport {
+    pub verified: usize,
+    pub failed: usize,
+    pub missing: usize,
+    pub entries: Vec<SweepEntry>,
+}
+
 /// Identifies a document by magic bytes — never by filename extension.
 pub fn identify_format(data: &[u8]) -> ServiceResult<AssetFormat> {
     if data.starts_with(b"%PDF-") {
@@ -172,6 +194,88 @@ pub fn identify_format(data: &[u8]) -> ServiceResult<AssetFormat> {
     Err(ServiceError::RejectedFormat(
         "unrecognised magic bytes (expected PDF or EPUB)".to_string(),
     ))
+}
+
+/// Metadata extracted by the isolated inspection worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct InspectedMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub page_count: Option<u64>,
+}
+
+/// Locates the `pdf-inspector` worker binary: `$PDF_INSPECTOR_PATH`, then
+/// next to the current executable under `target/{debug,release}`, then
+/// under `target/` relative to any ancestor of the executable or CWD.
+fn resolve_inspector() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let exe_name = "pdf-inspector.exe";
+    #[cfg(not(windows))]
+    let exe_name = "pdf-inspector";
+    if let Ok(path) = std::env::var("PDF_INSPECTOR_PATH") {
+        let candidate = std::path::PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(current) = std::env::current_exe() {
+        roots.extend(current.ancestors().map(|p| p.to_path_buf()));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.extend(cwd.ancestors().map(|p| p.to_path_buf()));
+    }
+    for root in roots {
+        for candidate in [
+            root.join(exe_name),
+            root.join("target/debug").join(exe_name),
+            root.join("target/release").join(exe_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Runs the isolated inspection worker over untrusted bytes with a hard
+/// wall-clock timeout. Any failure (missing binary, parse error,
+/// timeout) yields `None` — inspection is best-effort metadata
+/// enrichment and must never reject an otherwise valid import.
+fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
+    let binary = resolve_inspector()?;
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let owned = data.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&owned);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = writer.join();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+    let _ = writer.join();
+    let mut stdout = child.stdout.take()?;
+    let mut text = String::new();
+    stdout.read_to_string(&mut text).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -403,7 +507,43 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             return Ok(ImportOutcome::Duplicate(existing));
         }
         let now = now_secs();
-        let bundle = self.create_work(request.work)?;
+        // Best-effort isolated inspection fills only missing title/authors.
+        // Fallback chain for the title: request → inspector → file stem.
+        let mut work_request = request.work;
+        let inspected = if work_request.title.trim().is_empty() || work_request.authors.is_empty() {
+            run_inspector(&request.data)
+        } else {
+            None
+        };
+        if work_request.title.trim().is_empty() {
+            work_request.title = inspected
+                .as_ref()
+                .and_then(|meta| meta.title.clone())
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| {
+                    std::path::Path::new(&request.original_filename)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .filter(|stem| !stem.trim().is_empty())
+                        .unwrap_or("Sin título")
+                        .to_string()
+                });
+        }
+        if work_request.authors.is_empty() {
+            if let Some(author) = inspected
+                .as_ref()
+                .and_then(|meta| meta.author.clone())
+                .filter(|author| !author.trim().is_empty())
+            {
+                work_request.authors = vec![NewAuthor {
+                    display_name: author,
+                    given_name: None,
+                    family_name: None,
+                    orcid: None,
+                }];
+            }
+        }
+        let bundle = self.create_work(work_request)?;
         let manifestation = self.add_manifestation(AddManifestationRequest {
             work_id: bundle.work.id,
             edition: request.edition,
@@ -451,6 +591,13 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
 
     /// Recomputes the object hash and records the outcome in
     /// `storage_objects.verification_status` (integrity truth).
+    /// Explicit distribution consent gate (ADR-012): never implied by
+    /// import or possession; publishing also needs permitting rights.
+    pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
+        self.get_asset(asset_id)?;
+        Ok(self.store.set_distribution_consent(&asset_id, consent)?)
+    }
+
     pub fn verify_asset(&self, asset_id: AssetId) -> ServiceResult<bool> {
         let asset = self.get_asset(asset_id)?;
         let ok = self.objects.verify(&asset.cid)?;
@@ -621,6 +768,93 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         Ok(self.store.rebuild()?)
     }
 
+    // -- Manifests and verification sweeps (Milestone 3) --------------------
+
+    /// Computes and persists content blocks for an asset if absent, builds
+    /// its manifest and signs it with `signer` (ADR-007).
+    pub fn create_signed_manifest(
+        &self,
+        signer: &dyn Signer,
+        work_id: WorkId,
+        asset_id: AssetId,
+    ) -> ServiceResult<abc_metadata::ManifestEnvelope> {
+        self.get_work(work_id)?;
+        let asset = self.get_asset(asset_id)?;
+        let manifestation = self
+            .store
+            .get_manifestation(&asset.manifestation_id)?
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!("manifestation {}", asset.manifestation_id))
+            })?;
+        if manifestation.work_id != work_id {
+            return Err(ServiceError::Port(PortError::invalid(format!(
+                "asset {asset_id} does not belong to work {work_id}"
+            ))));
+        }
+        let blocks = self.store.content_blocks(&asset.cid)?;
+        let blocks = if blocks.is_empty() {
+            let data = self.objects.read(&asset.cid)?;
+            let computed = abc_metadata::chunk_blocks(&data, &asset.cid);
+            self.store.save_content_blocks(&asset.cid, &computed)?;
+            computed
+        } else {
+            blocks
+        };
+        let manifest = abc_metadata::build_manifest(abc_metadata::BuildManifestRequest {
+            work_id,
+            manifestation_id: asset.manifestation_id,
+            asset_id: asset.id,
+            cid: asset.cid.clone(),
+            format: asset.format,
+            size_bytes: asset.size_bytes,
+            blocks,
+            created_at: now_secs(),
+        });
+        Ok(abc_metadata::sign_manifest(&manifest, signer)?)
+    }
+
+    /// Re-verifies every stored object: full CID check plus per-block
+    /// digests when blocks are recorded. Statuses land in
+    /// `storage_objects.verification_status` (integrity truth, C3);
+    /// missing files become `missing`, mismatches `failed`.
+    pub fn verification_sweep(&self) -> ServiceResult<SweepReport> {
+        let mut report = SweepReport::default();
+        for object in self.store.list_storage_objects()? {
+            let status = if !self.objects.contains(&object.cid)? {
+                VerificationStatus::Missing
+            } else {
+                let blocks = self.store.content_blocks(&object.cid)?;
+                let bytes_ok = self.objects.verify(&object.cid)?;
+                let blocks_ok = if blocks.is_empty() {
+                    true
+                } else {
+                    match self.objects.read(&object.cid) {
+                        Ok(data) => abc_metadata::verify_blocks(&data, &blocks),
+                        Err(_) => false,
+                    }
+                };
+                if bytes_ok && blocks_ok {
+                    VerificationStatus::Verified
+                } else {
+                    VerificationStatus::Failed
+                }
+            };
+            match status {
+                VerificationStatus::Verified => report.verified += 1,
+                VerificationStatus::Failed => report.failed += 1,
+                VerificationStatus::Missing => report.missing += 1,
+                VerificationStatus::Pending => {}
+            }
+            self.store
+                .set_verification(&object.cid, status, now_secs())?;
+            report.entries.push(SweepEntry {
+                cid: object.cid,
+                status,
+            });
+        }
+        Ok(report)
+    }
+
     // -- Export (TASK 008) -------------------------------------------------
 
     pub fn export_work_json(&self, work_id: WorkId) -> ServiceResult<String> {
@@ -647,6 +881,31 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         let bundle = self.get_work(work_id)?;
         let manifestations = self.store.list_manifestations(&work_id)?;
         Ok(to_bibtex(&bundle, manifestations.first()))
+    }
+
+    /// Annotations of every asset of a work, as JSON (TASK 008 remainder).
+    pub fn export_annotations_json(&self, work_id: WorkId) -> ServiceResult<String> {
+        self.get_work(work_id)?;
+        let mut entries = Vec::new();
+        for manifestation in self.store.list_manifestations(&work_id)? {
+            for asset in self
+                .store
+                .list_assets_for_manifestation(&manifestation.id)?
+            {
+                for annotation in self.store.list_annotations(&asset.id)? {
+                    entries.push(serde_json::json!({
+                        "asset_id": asset.id.to_string(),
+                        "annotation": annotation,
+                    }));
+                }
+            }
+        }
+        let payload = serde_json::json!({
+            "work_id": work_id.to_string(),
+            "annotations": entries,
+        });
+        serde_json::to_string_pretty(&payload)
+            .map_err(|e| ServiceError::Port(PortError::storage(e.to_string())))
     }
 
     pub fn export_ris(&self, work_id: WorkId) -> ServiceResult<String> {

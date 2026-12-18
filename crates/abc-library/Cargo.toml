@@ -4,16 +4,21 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "Local library services of P2P ABC: personal library, collections, tags, reading progress, annotations, search coordination, import and export."
 
 [dependencies]
 abc-domain.workspace = true
 abc-application.workspace = true
+abc-metadata.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+age.workspace = true
 
 [dev-dependencies]
 abc-storage.workspace = true
+lopdf.workspace = true
 tempfile.workspace = true
 
 [lints]

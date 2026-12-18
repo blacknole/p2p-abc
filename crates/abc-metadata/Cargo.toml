@@ -1,0 +1,19 @@
+[package]
+name = "abc-metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Bibliographic metadata models and signed manifests of P2P ABC (Milestone 3): content blocks, manifest building, CBOR encoding and signature verification."
+
+[dependencies]
+abc-domain.workspace = true
+abc-application.workspace = true
+serde.workspace = true
+sha2.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+
+[lints]
+workspace = true

@@ -1,8 +1,11 @@
 # DOCUMENT_PROCESSING
 
-Summary of handbook Part VII (§24–§27). Import lands in TASK 006; the
-isolated worker model needs ADR-008 first. Workers under `workers/` are
-created at that milestone.
+Summary of handbook Part VII (§24–§27). Import (TASK 006 core) identifies
+format by magic bytes and stores by CID. The first isolated worker now
+exists: `workers/pdf-inspector` extracts title/author/page-count (PDF via
+lopdf Info dictionary, EPUB via OPF) in a separate process with a parent
+timeout; failures fall back to caller/filename metadata. Full per-platform
+sandboxing remains ADR-008 scope.
 
 ## Pipeline
 

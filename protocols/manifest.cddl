@@ -1,0 +1,44 @@
+; Signed manifests (abc-metadata). CBOR deterministic encoding
+; (RFC 8949 section 4.2) is the signing payload.
+
+cid-text = text .regexp "^b[a-z2-7]+$"
+sha256-hex = text .size 64 .regexp "^[0-9a-f]+$"
+uuid-text = text .size 36
+
+manifest-block = {
+  "index": uint,
+  "offset": uint,
+  "length": uint,
+  "hash": sha256-hex,
+}
+
+manifest = {
+  "version": 1,
+  "work_id": uuid-text,
+  "manifestation_id": uuid-text,
+  "asset_id": uuid-text,
+  "cid": cid-text,
+  "format": "pdf" / "epub",
+  "size_bytes": uint,
+  "blocks": [* manifest-block],
+  "created_at": int,
+}
+
+manifest-envelope = {
+  "manifest": manifest,
+  "signer_public_key": text .size 64 .regexp "^[0-9a-f]+$",
+  "signature": text .size 128 .regexp "^[0-9a-f]+$",
+}
+
+collection-manifest = {
+  "version": 1,
+  "name": text,
+  "items": [* cid-text],
+  "created_at": int,
+}
+
+collection-envelope = {
+  "manifest": collection-manifest,
+  "signer_public_key": text .size 64 .regexp "^[0-9a-f]+$",
+  "signature": text .size 128 .regexp "^[0-9a-f]+$",
+}

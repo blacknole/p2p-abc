@@ -17,6 +17,7 @@ struct Inner {
     manifestations: BTreeMap<ManifestationId, Manifestation>,
     assets: BTreeMap<AssetId, DigitalAsset>,
     objects: HashMap<Cid, StorageObject>,
+    blocks: HashMap<Cid, Vec<ContentBlock>>,
     classes: HashMap<Cid, HashSet<StorageClass>>,
     items: HashMap<WorkId, LibraryItem>,
     collections: BTreeMap<CollectionId, Collection>,
@@ -271,6 +272,16 @@ impl LibraryStore for InMemoryLibrary {
         Ok(self.lock()?.assets.get(id).cloned())
     }
 
+    fn set_distribution_consent(&self, asset_id: &AssetId, consent: bool) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        let asset = inner
+            .assets
+            .get_mut(asset_id)
+            .ok_or_else(|| PortError::not_found(format!("asset {asset_id}")))?;
+        asset.distribution_consent = consent;
+        Ok(())
+    }
+
     fn find_asset_by_cid(&self, cid: &Cid) -> PortResult<Option<DigitalAsset>> {
         let inner = self.lock()?;
         Ok(inner.assets.values().find(|a| &a.cid == cid).cloned())
@@ -293,6 +304,31 @@ impl LibraryStore for InMemoryLibrary {
 
     fn get_storage_object(&self, cid: &Cid) -> PortResult<Option<StorageObject>> {
         Ok(self.lock()?.objects.get(cid).cloned())
+    }
+
+    fn list_storage_objects(&self) -> PortResult<Vec<StorageObject>> {
+        let inner = self.lock()?;
+        let mut objects: Vec<StorageObject> = inner.objects.values().cloned().collect();
+        objects.sort_by(|a, b| a.cid.cmp(&b.cid));
+        Ok(objects)
+    }
+
+    fn save_content_blocks(&self, cid: &Cid, blocks: &[ContentBlock]) -> PortResult<()> {
+        for block in blocks {
+            block.validate()?;
+            if &block.asset_cid != cid {
+                return Err(PortError::invalid(format!(
+                    "block belongs to {} not {cid}",
+                    block.asset_cid
+                )));
+            }
+        }
+        self.lock()?.blocks.insert(cid.clone(), blocks.to_vec());
+        Ok(())
+    }
+
+    fn content_blocks(&self, cid: &Cid) -> PortResult<Vec<ContentBlock>> {
+        Ok(self.lock()?.blocks.get(cid).cloned().unwrap_or_default())
     }
 
     fn set_verification(&self, cid: &Cid, status: VerificationStatus, at: i64) -> PortResult<()> {

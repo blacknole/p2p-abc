@@ -27,6 +27,7 @@ Frontend → Application → Domain ← Ports (traits) ← Infrastructure adapte
 | `abc-storage` | SQLite repositories, migrations, CID object store, FTS5 | TASK 003/005/006 done |
 | `abc-library` | Library services, import, search coordination, export | TASK 004/006/008 done (partial) |
 | `abc-application` | Ports (traits), bundles, port errors | TASK 003/004 done |
+| `abc-metadata` | Signed manifests, content blocks, CBOR encoding | Milestone 3 done (local signing) |
 | `abc-document`, `abc-metadata`, `abc-search` | Import/inspection, bibliographic models, search | Milestone 1, later tasks |
 | `abc-protocol` | Message types, CBOR schemas, versioning (libp2p-independent) | Milestone 4 |
 | `abc-network`, `abc-preservation`, `abc-identity`, `abc-sync` | libp2p/DHT, preservation engine, crypto identity, private sync | Milestones 4–8 |

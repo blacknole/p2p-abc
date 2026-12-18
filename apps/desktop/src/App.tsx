@@ -1,0 +1,924 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import "./App.css";
+import Reader from "./Reader";
+
+// Wire types mirror the serde output of abc-domain (snake_case enums).
+interface Author {
+  display_name: string;
+}
+
+interface AuthorEntry {
+  author: Author;
+}
+
+interface Work {
+  id: string;
+  title: string;
+  publication_year: number | null;
+  work_type: string;
+  language: string | null;
+}
+
+interface WorkBundle {
+  work: Work;
+  authors: AuthorEntry[];
+}
+
+interface DigitalAsset {
+  id: string;
+  cid: string;
+  format: string;
+  size_bytes: number;
+}
+
+interface ReadingProgress {
+  position_data: string;
+  percent: number | null;
+}
+
+interface LibraryItem {
+  reading_status: string;
+  is_favorite: boolean;
+  is_pinned: boolean;
+}
+
+interface Annotation {
+  id: string;
+  annotation_type: string;
+  page_number: number | null;
+  content: string | null;
+}
+
+interface ImportReport {
+  duplicate: boolean;
+  asset: DigitalAsset;
+}
+
+interface Collection {
+  id: string;
+  name: string;
+}
+
+interface SweepReport {
+  verified: number;
+  failed: number;
+  missing: number;
+}
+
+interface ManifestEnvelope {
+  manifest: { cid: string; blocks: unknown[] };
+  signer_public_key: string;
+  signature: string;
+}
+
+interface CollectionImportReport {
+  added_works: number;
+  skipped_unknown_cids: number;
+}
+
+interface SyncReport {
+  works_added: number;
+  works_updated: number;
+  works_skipped: number;
+}
+
+interface DeviceRecord {
+  pubkey_hex: string;
+  name: string;
+  revoked_at: number | null;
+}
+
+interface NodeStatus {
+  peer_id: string;
+  listen_addr: string | null;
+}
+
+interface PreservationPassReport {
+  considered: number;
+  preserved: string[];
+  skipped_quota: number;
+}
+
+type LoadState =
+  | { kind: "loading" }
+  | { kind: "ready" }
+  | { kind: "error"; message: string };
+
+function parseSavedPosition(positionData: string): {
+  page: number;
+  cfi?: string;
+} {
+  try {
+    const parsed: unknown = JSON.parse(positionData);
+    if (typeof parsed === "object" && parsed !== null) {
+      const record = parsed as { page?: unknown; cfi?: unknown };
+      return {
+        page:
+          typeof record.page === "number" ? Math.max(1, record.page) : 1,
+        cfi: typeof record.cfi === "string" ? record.cfi : undefined,
+      };
+    }
+  } catch {
+    // Non-JSON legacy position data: start at the beginning.
+  }
+  return { page: 1 };
+}
+
+/**
+ * Minimal library screen: search/import/list works, edit core metadata,
+ * reading status/favorite, PDF reader with progress, and annotations.
+ * Every backend call goes through a typed Tauri command backed by the
+ * application/library services; there is no direct DB/filesystem access.
+ */
+function App() {
+  const [works, setWorks] = useState<WorkBundle[]>([]);
+  const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<WorkBundle | null>(null);
+  const [assets, setAssets] = useState<DigitalAsset[]>([]);
+  const [readerPage, setReaderPage] = useState(1);
+  const [epubCfi, setEpubCfi] = useState<string | undefined>(undefined);
+  const [progressMsg, setProgressMsg] = useState<string | null>(null);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [detailTitle, setDetailTitle] = useState("");
+  const [detailYear, setDetailYear] = useState("");
+  const [detailMsg, setDetailMsg] = useState<string | null>(null);
+  const [readingStatus, setReadingStatus] = useState("pending");
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [annType, setAnnType] = useState("note");
+  const [annContent, setAnnContent] = useState("");
+  const [sweepMsg, setSweepMsg] = useState<string | null>(null);
+  const [manifestMsg, setManifestMsg] = useState<string | null>(null);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionName, setCollectionName] = useState("");
+  const [collectionJson, setCollectionJson] = useState("");
+  const [collectionsMsg, setCollectionsMsg] = useState<string | null>(null);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [devicePubkey, setDevicePubkey] = useState("");
+  const [deviceName, setDeviceName] = useState("");
+  const [devicesMsg, setDevicesMsg] = useState<string | null>(null);
+  const [nodeStatus, setNodeStatus] = useState<NodeStatus | null>(null);
+  const [preservationMsg, setPreservationMsg] = useState<string | null>(null);
+  const [dhtMsg, setDhtMsg] = useState<string | null>(null);
+  const [syncPassphrase, setSyncPassphrase] = useState("");
+  const [syncHex, setSyncHex] = useState("");
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+
+  const loadCollections = useCallback(async () => {
+    try {
+      const list = await invoke<Collection[]>("list_collections");
+      setCollections(list);
+    } catch {
+      setCollections([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCollections();
+  }, [loadCollections]);
+
+  const loadDevices = useCallback(async () => {
+    try {
+      setDevices(await invoke<DeviceRecord[]>("list_devices"));
+    } catch {
+      setDevices([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDevices();
+    void (async () => {
+      try {
+        setNodeStatus(await invoke<NodeStatus>("node_status"));
+      } catch {
+        setNodeStatus(null);
+      }
+    })();
+  }, [loadDevices]);
+
+  async function pairDevice() {
+    try {
+      await invoke("pair_device", {
+        pubkeyHex: devicePubkey.trim(),
+        name: deviceName.trim() || "sin nombre",
+      });
+      setDevicePubkey("");
+      setDeviceName("");
+      setDevicesMsg("Dispositivo emparejado.");
+      await loadDevices();
+    } catch (error) {
+      setDevicesMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function revokeDevice(pubkeyHex: string) {
+    try {
+      await invoke("revoke_device", { pubkeyHex });
+      setDevicesMsg("Dispositivo revocado.");
+      await loadDevices();
+    } catch (error) {
+      setDevicesMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function dhtLookup() {
+    const asset = assets[0];
+    if (!asset) return;
+    setDhtMsg("Buscando proveedores en la DHT…");
+    try {
+      const providers = await invoke<string[]>("dht_lookup", {
+        cid: asset.cid,
+      });
+      setDhtMsg(
+        providers.length > 0
+          ? `Proveedores DHT: ${providers.map((p) => `${p.slice(0, 12)}…`).join(", ")}`
+          : "Sin proveedores DHT conocidos para este CID.",
+      );
+    } catch (error) {
+      setDhtMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function runPreservationPass() {
+    setPreservationMsg("Evaluando catálogo…");
+    try {
+      const report = await invoke<PreservationPassReport>("preservation_pass");
+      setPreservationMsg(
+        `Preservación: ${report.considered} considerados, ${report.preserved.length} preservados, ${report.skipped_quota} omitidos por cuota.`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setPreservationMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function runSweep() {
+    setSweepMsg("Verificando objetos…");
+    try {
+      const report = await invoke<SweepReport>("verification_sweep");
+      setSweepMsg(
+        `Sweep: ${report.verified} verificados, ${report.failed} fallidos, ${report.missing} ausentes.`,
+      );
+    } catch (error) {
+      setSweepMsg(`Error en el sweep: ${String(error)}`);
+    }
+  }
+
+  async function createManifest() {
+    if (!selected || !assets[0]) return;
+    setManifestMsg(null);
+    try {
+      const envelope = await invoke<ManifestEnvelope>("create_manifest", {
+        workId: selected.work.id,
+        assetId: assets[0].id,
+      });
+      setManifestMsg(
+        `Manifiesto firmado: ${envelope.manifest.blocks.length} bloque(s), firmante ${envelope.signer_public_key.slice(0, 12)}…`,
+      );
+    } catch (error) {
+      setManifestMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function createCollection() {
+    if (!collectionName.trim()) return;
+    try {
+      await invoke("create_collection", { name: collectionName.trim() });
+      setCollectionName("");
+      await loadCollections();
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function addSelectedToCollection(collectionId: string) {
+    if (!selected) return;
+    try {
+      await invoke("add_to_collection", {
+        collectionId,
+        workId: selected.work.id,
+      });
+      setCollectionsMsg("Obra añadida a la colección.");
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function exportCollection(collectionId: string) {
+    try {
+      const json = await invoke<string>("export_signed_collection", {
+        collectionId,
+      });
+      setCollectionJson(json);
+      setCollectionsMsg("Colección firmada exportada (JSON abajo).");
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function importCollection() {
+    try {
+      const report = await invoke<CollectionImportReport>(
+        "import_signed_collection",
+        { json: collectionJson },
+      );
+      setCollectionsMsg(
+        `Colección importada: ${report.added_works} obra(s) añadidas, ${report.skipped_unknown_cids} CID desconocidos omitidos.`,
+      );
+      await loadCollections();
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function exportSync() {
+    try {
+      const hex = await invoke<string>("export_sync_hex", {
+        passphrase: syncPassphrase,
+      });
+      setSyncHex(hex);
+      setSyncMsg("Bundle de sincronización cifrado generado (hex abajo).");
+    } catch (error) {
+      setSyncMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function importSync() {
+    try {
+      const report = await invoke<SyncReport>("import_sync_hex", {
+        hex: syncHex,
+        passphrase: syncPassphrase,
+      });
+      setSyncMsg(
+        `Sync importado: ${report.works_added} añadidas, ${report.works_updated} actualizadas, ${report.works_skipped} omitidas.`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setSyncMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  const refresh = useCallback(async (q: string) => {
+    setLoad({ kind: "loading" });
+    try {
+      const bundles = await invoke<WorkBundle[]>("list_works", { query: q });
+      setWorks(bundles);
+      setLoad({ kind: "ready" });
+    } catch (error) {
+      setLoad({ kind: "error", message: String(error) });
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh("");
+  }, [refresh]);
+
+  const loadAnnotations = useCallback(async (assetId: string) => {
+    try {
+      const list = await invoke<Annotation[]>("list_annotations", {
+        assetId,
+      });
+      setAnnotations(list);
+    } catch {
+      setAnnotations([]);
+    }
+  }, []);
+
+  async function selectWork(bundle: WorkBundle) {
+    setSelected(bundle);
+    setDetailTitle(bundle.work.title);
+    setDetailYear(
+      bundle.work.publication_year ? String(bundle.work.publication_year) : "",
+    );
+    setDetailMsg(null);
+    setProgressMsg(null);
+    setAnnotations([]);
+    try {
+      await invoke("open_work", { workId: bundle.work.id });
+      const item = await invoke<LibraryItem | null>("get_library_item", {
+        workId: bundle.work.id,
+      });
+      if (item) {
+        setReadingStatus(item.reading_status);
+        setIsFavorite(item.is_favorite);
+      }
+      const list = await invoke<DigitalAsset[]>("work_assets", {
+        workId: bundle.work.id,
+      });
+      setAssets(list);
+      if (list.length > 0) {
+        const saved = await invoke<ReadingProgress | null>("get_progress", {
+          assetId: list[0].id,
+        });
+        const position = saved
+          ? parseSavedPosition(saved.position_data)
+          : { page: 1, cfi: undefined };
+        setReaderPage(position.page);
+        setEpubCfi(position.cfi);
+        await loadAnnotations(list[0].id);
+      } else {
+        setReaderPage(1);
+      }
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function importFile(file: File) {
+    setImportMsg("Importando…");
+    try {
+      const buffer = await file.arrayBuffer();
+      const data = Array.from(new Uint8Array(buffer));
+      const report = await invoke<ImportReport>("import_bytes", {
+        filename: file.name,
+        data,
+      });
+      setImportMsg(
+        report.duplicate
+          ? `Duplicado detectado (CID ${report.asset.cid.slice(0, 12)}…): sin cambios.`
+          : `Importado: ${file.name} (${report.asset.format}, CID ${report.asset.cid.slice(0, 12)}…)`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setImportMsg(`Error al importar: ${String(error)}`);
+    }
+  }
+
+  async function saveMetadata() {
+    if (!selected) return;
+    setDetailMsg(null);
+    try {
+      const year = detailYear.trim() ? Number(detailYear) : null;
+      const updated = await invoke<WorkBundle>("update_work_metadata", {
+        workId: selected.work.id,
+        title: detailTitle,
+        subtitle: null,
+        abstractText: null,
+        publicationYear: year,
+      });
+      setSelected(updated);
+      setDetailMsg("Metadatos guardados.");
+      await refresh(query);
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function changeReadingStatus(status: string) {
+    if (!selected) return;
+    setReadingStatus(status);
+    try {
+      await invoke("set_reading_status", {
+        workId: selected.work.id,
+        status,
+      });
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function changeFavorite(value: boolean) {
+    if (!selected) return;
+    setIsFavorite(value);
+    try {
+      await invoke("set_favorite", { workId: selected.work.id, value });
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function addAnnotation() {
+    const asset = assets[0];
+    if (!asset) return;
+    try {
+      await invoke("add_annotation", {
+        assetId: asset.id,
+        annotationType: annType,
+        pageNumber: readerPage,
+        content: annContent.trim() ? annContent : null,
+      });
+      setAnnContent("");
+      await loadAnnotations(asset.id);
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function deleteAnnotation(id: string) {
+    const asset = assets[0];
+    try {
+      await invoke("delete_annotation", { annotationId: id });
+      if (asset) await loadAnnotations(asset.id);
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function saveProgress() {
+    const asset = assets[0];
+    if (!asset) return;
+    try {
+      const positionData =
+        asset.format === "epub" && epubCfi
+          ? JSON.stringify({ cfi: epubCfi })
+          : JSON.stringify({ page: readerPage });
+      await invoke("save_progress", {
+        assetId: asset.id,
+        positionData,
+        percent: null,
+      });
+      setProgressMsg(
+        asset.format === "epub"
+          ? "Posición EPUB guardada (CFI)."
+          : `Posición guardada en la página ${readerPage}.`,
+      );
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function highlightSelection() {
+    const asset = assets[0];
+    const selected = window.getSelection()?.toString().trim() ?? "";
+    if (!asset || !selected) return;
+    try {
+      await invoke("add_annotation", {
+        assetId: asset.id,
+        annotationType: "highlight",
+        pageNumber: readerPage,
+        content: selected.slice(0, 500),
+      });
+      await loadAnnotations(asset.id);
+      setProgressMsg("Resaltado guardado como anotación.");
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  const asset = assets[0];
+
+  return (
+    <main className="container">
+      <h1>P2P Academic &amp; Book Commons</h1>
+      <p className="subtitle">Biblioteca local (offline)</p>
+      <p className="meta" role="status">
+        Nodo P2P:{" "}
+        {nodeStatus
+          ? `${nodeStatus.peer_id.slice(0, 16)}… ${nodeStatus.listen_addr ?? ""}`
+          : "arrancando…"}
+      </p>
+
+      <section aria-label="Buscar e importar">
+        <div className="row">
+          <label>
+            Buscar
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              placeholder="Título, autor…"
+            />
+          </label>
+          <button type="button" onClick={() => void refresh(query)}>
+            Buscar
+          </button>
+        </div>
+        <div className="row">
+          <label>
+            Importar PDF/EPUB
+            <input
+              type="file"
+              accept=".pdf,.epub,application/pdf,application/epub+zip"
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                if (file) void importFile(file);
+                e.currentTarget.value = "";
+              }}
+            />
+          </label>
+        </div>
+        {importMsg && <p role="status">{importMsg}</p>}
+      </section>
+
+      <section aria-label="Obras">
+        {load.kind === "loading" && <p role="status">Cargando biblioteca…</p>}
+        {load.kind === "error" && (
+          <p role="alert">No se pudo cargar la biblioteca: {load.message}</p>
+        )}
+        {load.kind === "ready" && works.length === 0 && (
+          <p>Sin obras todavía. Importa un PDF o EPUB para empezar.</p>
+        )}
+        <ul className="works">
+          {works.map((bundle) => (
+            <li key={bundle.work.id}>
+              <button
+                type="button"
+                className={selected?.work.id === bundle.work.id ? "selected" : ""}
+                onClick={() => void selectWork(bundle)}
+              >
+                <span className="title">{bundle.work.title}</span>{" "}
+                <span className="meta">
+                  {bundle.authors.map((a) => a.author.display_name).join(", ")}
+                  {bundle.work.publication_year
+                    ? ` · ${bundle.work.publication_year}`
+                    : ""}
+                  {` · ${bundle.work.work_type}`}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {selected && (
+        <section aria-label="Detalle de la obra">
+          <h2>{selected.work.title}</h2>
+
+          <div className="row">
+            <label>
+              Título
+              <input
+                type="text"
+                value={detailTitle}
+                onChange={(e) => setDetailTitle(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              Año
+              <input
+                type="number"
+                value={detailYear}
+                onChange={(e) => setDetailYear(e.currentTarget.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void saveMetadata()}>
+              Guardar metadatos
+            </button>
+          </div>
+
+          <div className="row">
+            <label>
+              Estado de lectura
+              <select
+                value={readingStatus}
+                onChange={(e) => void changeReadingStatus(e.currentTarget.value)}
+              >
+                <option value="pending">Pendiente</option>
+                <option value="reading">Leyendo</option>
+                <option value="read">Leído</option>
+                <option value="abandoned">Abandonado</option>
+              </select>
+            </label>
+            <label>
+              Favorito
+              <input
+                type="checkbox"
+                checked={isFavorite}
+                onChange={(e) => void changeFavorite(e.currentTarget.checked)}
+              />
+            </label>
+          </div>
+          {detailMsg && <p role="status">{detailMsg}</p>}
+
+          {asset ? (
+            <>
+              <p>
+                Archivo: {asset.format} · {asset.size_bytes} bytes · CID{" "}
+                {asset.cid.slice(0, 16)}…
+              </p>
+              <div className="row">
+                <button type="button" onClick={() => void createManifest()}>
+                  Crear manifiesto firmado
+                </button>
+              </div>
+              {manifestMsg && <p role="status">{manifestMsg}</p>}
+              <Reader
+                assetId={asset.id}
+                format={asset.format}
+                initialPage={readerPage}
+                initialCfi={epubCfi}
+                onLocation={(loc) => {
+                  setReaderPage(loc.page);
+                  if (loc.cfi) setEpubCfi(loc.cfi);
+                }}
+              />
+              <div className="row">
+                <button type="button" onClick={() => void saveProgress()}>
+                  Guardar posición (página {readerPage})
+                </button>
+              </div>
+              {progressMsg && <p role="status">{progressMsg}</p>}
+
+              <h3>Anotaciones</h3>
+              <div className="row">
+                <label>
+                  Tipo
+                  <select
+                    value={annType}
+                    onChange={(e) => setAnnType(e.currentTarget.value)}
+                  >
+                    <option value="note">Nota</option>
+                    <option value="highlight">Resaltado</option>
+                    <option value="bookmark">Marcador</option>
+                  </select>
+                </label>
+                <label>
+                  Texto
+                  <input
+                    type="text"
+                    value={annContent}
+                    onChange={(e) => setAnnContent(e.currentTarget.value)}
+                    placeholder="Contenido (opcional)"
+                  />
+                </label>
+                <button type="button" onClick={() => void addAnnotation()}>
+                  Añadir en página {readerPage}
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    // Keep the text selection alive for the click handler.
+                    e.preventDefault();
+                    void highlightSelection();
+                  }}
+                >
+                  Resaltar selección
+                </button>
+              </div>
+              <ul>
+                {annotations.map((ann) => (
+                  <li key={ann.id}>
+                    [{ann.annotation_type}]
+                    {ann.page_number !== null ? ` p.${ann.page_number}` : ""}{" "}
+                    {ann.content ?? ""}{" "}
+                    <button
+                      type="button"
+                      onClick={() => void deleteAnnotation(ann.id)}
+                    >
+                      Borrar
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>Esta obra no tiene archivos importados.</p>
+          )}
+        </section>
+      )}
+      <section aria-label="Verificación">
+        <h2>Verificación de integridad</h2>
+        <button type="button" onClick={() => void runSweep()}>
+          Ejecutar sweep de verificación
+        </button>{" "}
+        <button type="button" onClick={() => void runPreservationPass()}>
+          Pasada de preservación (red)
+        </button>
+        {sweepMsg && <p role="status">{sweepMsg}</p>}
+        {preservationMsg && <p role="status">{preservationMsg}</p>}
+        <div className="row">
+          <button
+            type="button"
+            disabled={!asset}
+            onClick={() => void dhtLookup()}
+          >
+            Buscar proveedores DHT (archivo seleccionado)
+          </button>
+        </div>
+        {dhtMsg && <p role="status">{dhtMsg}</p>}
+      </section>
+
+      <section aria-label="Colecciones">
+        <h2>Colecciones</h2>
+        <div className="row">
+          <label>
+            Nombre
+            <input
+              type="text"
+              value={collectionName}
+              onChange={(e) => setCollectionName(e.currentTarget.value)}
+              placeholder="Nueva colección"
+            />
+          </label>
+          <button type="button" onClick={() => void createCollection()}>
+            Crear colección
+          </button>
+        </div>
+        <ul>
+          {collections.map((collection) => (
+            <li key={collection.id}>
+              {collection.name}{" "}
+              <button
+                type="button"
+                disabled={!selected}
+                onClick={() => void addSelectedToCollection(collection.id)}
+              >
+                Añadir obra seleccionada
+              </button>{" "}
+              <button
+                type="button"
+                onClick={() => void exportCollection(collection.id)}
+              >
+                Exportar firmada
+              </button>
+            </li>
+          ))}
+        </ul>
+        <label>
+          Colección firmada (JSON)
+          <textarea
+            value={collectionJson}
+            onChange={(e) => setCollectionJson(e.currentTarget.value)}
+            rows={5}
+            cols={60}
+          />
+        </label>
+        <div className="row">
+          <button type="button" onClick={() => void importCollection()}>
+            Importar colección firmada
+          </button>
+        </div>
+        {collectionsMsg && <p role="status">{collectionsMsg}</p>}
+      </section>
+
+      <section aria-label="Dispositivos emparejados">
+        <h2>Dispositivos emparejados</h2>
+        <div className="row">
+          <label>
+            Clave pública (hex)
+            <input
+              type="text"
+              value={devicePubkey}
+              onChange={(e) => setDevicePubkey(e.currentTarget.value)}
+              placeholder="64 caracteres hex"
+            />
+          </label>
+          <label>
+            Nombre
+            <input
+              type="text"
+              value={deviceName}
+              onChange={(e) => setDeviceName(e.currentTarget.value)}
+            />
+          </label>
+          <button type="button" onClick={() => void pairDevice()}>
+            Emparejar
+          </button>
+        </div>
+        <ul>
+          {devices.map((device) => (
+            <li key={device.pubkey_hex}>
+              {device.name} · {device.pubkey_hex.slice(0, 12)}…{" "}
+              {device.revoked_at ? "(revocado)" : "(activo)"}{" "}
+              {!device.revoked_at && (
+                <button
+                  type="button"
+                  onClick={() => void revokeDevice(device.pubkey_hex)}
+                >
+                  Revocar
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {devicesMsg && <p role="status">{devicesMsg}</p>}
+      </section>
+
+      <section aria-label="Sincronización privada">
+        <h2>Sincronización privada</h2>
+        <div className="row">
+          <label>
+            Contraseña del bundle
+            <input
+              type="password"
+              value={syncPassphrase}
+              onChange={(e) => setSyncPassphrase(e.currentTarget.value)}
+            />
+          </label>
+          <button type="button" onClick={() => void exportSync()}>
+            Exportar bundle cifrado
+          </button>
+        </div>
+        <label>
+          Bundle (hex)
+          <textarea
+            value={syncHex}
+            onChange={(e) => setSyncHex(e.currentTarget.value)}
+            rows={4}
+            cols={60}
+          />
+        </label>
+        <div className="row">
+          <button type="button" onClick={() => void importSync()}>
+            Importar bundle
+          </button>
+        </div>
+        {syncMsg && <p role="status">{syncMsg}</p>}
+      </section>
+    </main>
+  );
+}
+
+export default App;

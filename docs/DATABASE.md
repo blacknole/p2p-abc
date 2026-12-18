@@ -2,7 +2,8 @@
 
 Summary of handbook §11–§13. Migrations live in `database/migrations/`
 (`0001_initial.sql` = §12 exact, `0002_work_merge_audit.sql` = additive
-reversible-merge snapshots, `0003_search_fts.sql` = FTS5 index), applied by
+reversible-merge snapshots, `0003_search_fts.sql` = FTS5 index,
+`0004_content_blocks.sql` = Milestone 3 block digests), applied by
 `SqliteLibrary` with a `schema_migrations` version table.
 
 ## Conventions (§11)

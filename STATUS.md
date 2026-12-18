@@ -5,9 +5,11 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestone 1 core done (TASK 002–006, 008 partial).** Next by plan:
-TASK 001b (Tauri desktop shell) and TASK 007 (reader UI/engine, needs
-ADR-013). TASK 001 (Repository Foundation) is complete.
+**Milestones 1–3 done locally; Milestone 2 (reader) substantially done.**
+M3 landed 18/12/2026: signed manifests (Ed25519+CBOR), 1 MiB content
+blocks persisted (migration 0004), verification sweeps. Next milestone:
+M4 P2P foundation (libp2p) — needs ADR-006 privacy + ADR-014 key custody
+decisions first.
 
 ## Completed
 
@@ -45,13 +47,94 @@ ADR-013). TASK 001 (Repository Foundation) is complete.
   identification (PDF/EPUB), 100 MiB limit, SHA-256 `original_hash`, CIDv1
   object store with atomic temp-write + verify-before-publish, duplicate
   detection by CID, safe defaults (`unknown` rights, no consent).
-  **Not done:** metadata extraction and sandboxed parsing (ADR-008 worker).
-- [~] **TASK 008 — Export and Backup (partial)** (17/12/2026): per-work JSON
-  export + re-import, BibTeX and RIS export, SQLite online backup/restore.
-  **Not done:** annotation export, optional encrypted backup.
+- [x] **TASK 006 remainder — isolated inspection** (18/12/2026):
+  `workers/pdf-inspector` binary (lopdf Info dict / EPUB OPF) spawned by
+  the import service with a 10 s timeout; fills missing title/author,
+  filename fallback on any failure; malformed-garbage import test passes.
+  Per-platform sandbox hardening (seccomp/landlock/AppContainer) remains
+  ADR-008 scope.
+- [x] **TASK 007 reader growth (M1/M2)** (18/12/2026): PDF text layer +
+  in-document search, selection→highlight annotations, EPUB rendering
+  (epub.js 0.3.93) with CFI progress restore. Provisional engines;
+  ADR-013 remains *Proposed*.
+- [x] **TASK 008 — Export and Backup** (17–18/12/2026): per-work JSON
+  export + re-import, BibTeX/RIS, annotation JSON export, SQLite online
+  backup/restore and age-passphrase encrypted backup (wrong passphrase
+  rejected in tests).
 - Runnable proof: `cargo run --example minimal_library -p abc-library`
   (import → dedup → search → progress → BibTeX → verify). 23 tests total,
   fmt/clippy `-D warnings` clean.
+
+- [x] **Desktop growth: metadata/annotations/reader** (17/12/2026): shell
+  commands `update_work_metadata`, `get_library_item`,
+  `set_reading_status`, `set_favorite`, `add/read/delete` annotations and
+  `read_asset_bytes`; React detail panel (title/year edit, reading status,
+  favorite, annotation list/create/delete) and a provisional pdf.js PDF
+  reader (`pdfjs-dist` 6.5.438, npm-verified; ADR-013 remains *Proposed*)
+  with page navigation feeding reading progress. EPUB rendering pending.
+  Verified headless: frontend strict build, shell tests/clippy, app launch.
+- [x] **Desktop library UI (post-001b)** (17/12/2026): shell commands
+  `list_works`/`search` via `list_works(query)`, `work_assets`,
+  `import_bytes`, `open_work`, `get_progress`/`save_progress` backed by
+  `LibraryService` over SQLite+object store in the app-data dir; minimal
+  React screen (search, import picker, works list, reading progress) with
+  explicit states. Shell unit test covers import→list→search→progress.
+  Imported work titles come from file names until metadata editing exists.
+- [x] **TASK 001b — Desktop shell** (17/12/2026): Tauri 2 + React 19 +
+  TypeScript strict + Vite 8 in `apps/desktop` (own package, excluded from
+  the root workspace), one `ping` command resolving in
+  `abc_application::ping()` with explicit UI states. Frontend builds
+  (`npm run build`), shell builds (`cargo build`), app launched and stayed
+  up on DISPLAY :0. CI gained a Linux desktop job; macOS/Windows jobs are
+  pending verification on those runners. Versions recorded in ADR-0016
+  (tauri crate 2.13.1, @tauri-apps/api 2.13.0, react 19.3.1, vite 8.4.4,
+  typescript 6.0.3, node v24.22.1 — all registry-verified 17/12/2026).
+
+- [x] **Milestone 3 — manifests, blocks, sweeps** (18/12/2026): new
+  `abc-metadata` crate (1 MiB chunking, CBOR manifests, Ed25519
+  sign/verify with tamper tests); migration `0004_content_blocks`;
+  `content_blocks`/`list_storage_objects` ports in both adapters;
+  `LocalIdentity` in abc-storage (seed only age-encrypted at rest);
+  `verification_sweep` service (verified/failed/missing lifecycle
+  tested incl. tamper + deletion). Versions verified 18/12/2026:
+  ed25519-dalek 3.0.0, ciborium 0.2.2 (+ lopdf 0.48.0, zip 9.10.0,
+  age 0.13.0 from the previous block).
+
+- [x] **Milestones 4–5 — P2P foundation + distributed catalog** (18/12/2026):
+  new `abc-protocol` (versioned CBOR catalog/transfer messages, size
+  limits) and `abc-network` (libp2p node; identity derived from the local
+  Ed25519 identity; announce-on-connect, catalog query with TTL records
+  and §17 state derivation, verified transfer gating on
+  consent+rights). Two-node in-process test: discover → query → fetch →
+  verify → store → restart-recover; non-distributable assets refused.
+  Real PC↔NAS transfer over Tailscale **verified 18/12/2026**: musl
+  static demo binary on the NAS seeded a public-domain asset; the PC
+  node connected via `100.98.129.89`, queried, fetched and verified it
+  (receiver persists manifest blocks; nodes stopped after the test).
+  Details in `docs/NETWORK.md`.
+- [x] **Milestone 6 — preservation engine + execution** (18/12/2026): new
+  `abc-preservation` crate — deterministic explainable risk assessment
+  (verified independent copies only; announcements/reservations never
+  count, quota + pin rules) and the task state machine
+  (`Accepted` never transitions directly to `Verified`). The network
+  preservation pass fetches scarce catalog assets under quota/consent
+  gates with verification; **real PC↔NAS pass verified 18/12/2026**
+  (considered=1, preserved=[demo CID]). ADR-009 diversity proposal
+  (signer-key counting, 7-day observation decay) documented there,
+  still pending owner decision.
+- [x] **Milestone 7 — signed community collections (core)** (18/12/2026):
+  `CollectionEnvelope` sign/verify in abc-metadata; library export of a
+  signed collection (asset CIDs) and verified local import on another
+  instance (unknown CIDs skipped+counted, tamper rejected).
+- [x] **Milestone 8 — private sync (v2)** (18/12/2026): signed
+  age-encrypted sync bundles (Ed25519 signature over payload; import
+  verifies signature + paired-signer trust, last-write-wins by
+  `updated_at`; metadata only, bytes via M4 transfer), device registry
+  (pair/revoke/trusted pubkeys persisted in `devices.json`), and the
+  desktop shell now embeds the P2P node (bootstrap/quota via env) with
+  device/preservation UI. Manifest encoding is version 2 (canonical
+  CBOR; v1 envelopes rejected — pre-release skew guard, found via a
+  real stale-binary NAS test).
 
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
@@ -59,16 +142,37 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- No reader UI and no Tauri shell yet (TASK 001b/007); progress/annotations
-  exist at service level only. Import does not extract metadata or parse
-  documents (ADR-008 worker pending).
+- Reader engines are provisional (pdf.js + epub.js in webview, ADR-013
+  not accepted): no streaming/range loading (whole asset fetched as
+  number[]), highlights are selection-text annotations (no drawn
+  rectangles), EPUB layout is epub.js defaults. A PDFium engine would
+  replace only the viewer layer.
+- Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
+  the isolated worker); shell imports leave title empty so extraction
+  wins, falling back to the file stem. Per-platform sandbox hardening
+  (ADR-008) and document normalization/rebuild are not implemented.
+- Desktop CI matrix verified green on Ubuntu/Windows/macOS runners
+  (18/12/2026, run 50260386310); only Node-20 deprecation warnings on
+  the pinned actions remain.
+- Manifest CBOR is canonical (RFC 8949 §4.2 core deterministic, tested)
+  and CDDL schemas live in `protocols/`; protocol (catalog/transfer)
+  messages still use struct-order encoding pending the same treatment.
+  Identity passphrase custody is the interim age-file (ADR-014 pending
+  keychain decision); decryption accepts scrypt logN up to 22 because
+  age's calibration can otherwise reject our own files encrypted under
+  different machine load (found by the desktop smoke launch, 18/12/2026).
+  DHT/Kad discovery deliberately not implemented:
+  ADR-006 privacy design (DHT queries leak interests) must come first;
+  manual bootstrap + mDNS cover the verified two-node flows.
 - If registering an imported asset fails after the object was stored, an
   orphan object file may remain in the store (harmless, unreferenced;
   garbage collection belongs to a later milestone).
 - `update_work` changes bibliographic fields but not author links.
 - The in-memory adapter does not enforce DB foreign keys (service layer
   guards the main paths); SQLite is the correctness reference.
-- No `LICENSE` file: licence choice is pending ADR-011.
+- Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo)
+  but the GitHub repository stays **private until the owner says
+  publish** — do not flip visibility without that order.
 - GitHub repo created 17/12/2026: `blacknole/p2p-abc` (private until the
   licence ADR-011 is decided). `main` = TASK 001 foundation commit;
   `agente/repository-foundation` and `agente/minimal-local-library` pushed.
@@ -88,10 +192,10 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. TASK 001b — Tauri 2 + React/TS strict shell with a proven `ping` command.
-   Versions verified 17/12/2026: tauri crate 2.13.1, create-tauri-app 4.7.5,
-   node v24.22.1. Pending: `libwebkit2gtk-4.1-dev` (+ gtk/libsoup/rsvg dev
-   packages) not yet installed on this PC.
-2. Decide ADR-013 (PDF engine) → TASK 007 reader on top of the service-level
-   progress/annotations.
-3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
+1. Accept or replace ADR-013 (owner decision); accept ADR-008's
+   implemented process-isolation baseline and schedule sandbox hardening.
+2. Milestone 4 (when approved): `abc-protocol` (CBOR schemas) +
+   `abc-network` (libp2p) two-node transfer PC↔NAS over Tailscale —
+   needs ADR-006 (DHT privacy) design work first.
+3. Verify macOS/Windows shell builds in CI; stream asset bytes to the
+   reader instead of whole-file fetch.

@@ -1,0 +1,45 @@
+[package]
+name = "p2p-abc-desktop"
+version = "0.1.0"
+description = "P2P Academic & Book Commons desktop shell (Tauri 2)"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "p2p_abc_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Application/library layers: the only path from the shell into the stack.
+# The frontend reaches them exclusively through the commands in src/lib.rs.
+abc-application = { path = "../../../crates/abc-application" }
+abc-domain = { path = "../../../crates/abc-domain" }
+abc-library = { path = "../../../crates/abc-library" }
+abc-metadata = { path = "../../../crates/abc-metadata" }
+abc-network = { path = "../../../crates/abc-network" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }
+abc-storage = { path = "../../../crates/abc-storage" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

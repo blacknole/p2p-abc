@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "Domain model of P2P ABC: entities, value objects, identifiers and rules. No SQLite, Tauri, libp2p or filesystem dependencies."
 
 [dependencies]

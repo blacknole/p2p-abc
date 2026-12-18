@@ -1,0 +1,23 @@
+; Catalog protocol /abc/catalog/1.0.0 (abc-protocol).
+; Enum kinds use serde externally-tagged CBOR maps.
+
+#include "manifest.cddl"
+
+catalog-request = {
+  "version": 1,
+  "kind": catalog-request-kind,
+}
+
+catalog-request-kind =
+  { "Announce": { "envelope": manifest-envelope } } /
+  { "Query": { "cid": cid-text } }
+
+catalog-response = {
+  "version": 1,
+  "kind": catalog-response-kind,
+}
+
+catalog-response-kind =
+  "Ack" /
+  { "Found": { "envelope": manifest-envelope } } /
+  "NotFound"

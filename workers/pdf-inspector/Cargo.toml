@@ -1,0 +1,21 @@
+[package]
+name = "pdf-inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Isolated document inspection worker of P2P ABC: reads one untrusted document from stdin and writes extracted metadata as JSON to stdout. No network, no filesystem access beyond stdin/stdout."
+
+[[bin]]
+name = "pdf-inspector"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+lopdf.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

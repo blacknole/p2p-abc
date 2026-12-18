@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "Application layer of P2P ABC: use cases, coordination, permissions, events and ports (traits) between modules."
 
 [dependencies]
