@@ -30,6 +30,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (Milestone 1 completion + reader, 2026-12-18)
+
+- Isolated `pdf-inspector` worker (lopdf/zip): import fills missing
+  title/author from document metadata with filename fallback.
+- Annotation JSON export; age-passphrase encrypted backup/restore.
+- Reader: PDF text layer + in-document search + selection highlights;
+  EPUB rendering (epub.js 0.3.93) with CFI progress. Engines remain
+  provisional (ADR-013 *Proposed*).
+
 ### Added (desktop growth, 2026-12-17)
 
 - Shell commands for metadata editing, reading status/favorite,

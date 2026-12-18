@@ -5,9 +5,11 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**TASK 001b done; Milestone 1 core done (TASK 002–006, 008 partial).**
-Next decisions: ADR-013 (PDF engine) before TASK 007 reader, and ADR-008
-(sandbox model) before TASK 006 remainder (metadata extraction).
+**Milestone 1 complete; Milestone 2 (reader) substantially done.**
+TASK 006/008 remainders landed 18/12/2026 (inspector worker, annotation
+export, encrypted backup) and the reader gained EPUB, PDF text
+layer/search and selection highlights. Next milestone: M3 (manifests,
+content blocks, verification sweeps) — not started, by design.
 
 ## Completed
 
@@ -45,10 +47,20 @@ Next decisions: ADR-013 (PDF engine) before TASK 007 reader, and ADR-008
   identification (PDF/EPUB), 100 MiB limit, SHA-256 `original_hash`, CIDv1
   object store with atomic temp-write + verify-before-publish, duplicate
   detection by CID, safe defaults (`unknown` rights, no consent).
-  **Not done:** metadata extraction and sandboxed parsing (ADR-008 worker).
-- [~] **TASK 008 — Export and Backup (partial)** (17/12/2026): per-work JSON
-  export + re-import, BibTeX and RIS export, SQLite online backup/restore.
-  **Not done:** annotation export, optional encrypted backup.
+- [x] **TASK 006 remainder — isolated inspection** (18/12/2026):
+  `workers/pdf-inspector` binary (lopdf Info dict / EPUB OPF) spawned by
+  the import service with a 10 s timeout; fills missing title/author,
+  filename fallback on any failure; malformed-garbage import test passes.
+  Per-platform sandbox hardening (seccomp/landlock/AppContainer) remains
+  ADR-008 scope.
+- [x] **TASK 007 reader growth (M1/M2)** (18/12/2026): PDF text layer +
+  in-document search, selection→highlight annotations, EPUB rendering
+  (epub.js 0.3.93) with CFI progress restore. Provisional engines;
+  ADR-013 remains *Proposed*.
+- [x] **TASK 008 — Export and Backup** (17–18/12/2026): per-work JSON
+  export + re-import, BibTeX/RIS, annotation JSON export, SQLite online
+  backup/restore and age-passphrase encrypted backup (wrong passphrase
+  rejected in tests).
 - Runnable proof: `cargo run --example minimal_library -p abc-library`
   (import → dedup → search → progress → BibTeX → verify). 23 tests total,
   fmt/clippy `-D warnings` clean.
@@ -84,14 +96,15 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- PDF reader is provisional (pdf.js in webview, ADR-013 not accepted):
-  page navigation + progress only, no text layer/search/highlight
-  drawing; EPUB not rendered yet. A future PDFium engine would replace
-  only the viewer layer.
-- Import does not extract metadata or parse documents (ADR-008 worker
-  pending); shell-imported titles come from file names. Asset bytes are
-  fetched whole into the webview (`read_asset_bytes` as number[]) — fine
-  for typical PDFs, streaming/asset-protocol is future work.
+- Reader engines are provisional (pdf.js + epub.js in webview, ADR-013
+  not accepted): no streaming/range loading (whole asset fetched as
+  number[]), highlights are selection-text annotations (no drawn
+  rectangles), EPUB layout is epub.js defaults. A PDFium engine would
+  replace only the viewer layer.
+- Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
+  the isolated worker); shell imports leave title empty so extraction
+  wins, falling back to the file stem. Per-platform sandbox hardening
+  (ADR-008) and document normalization/rebuild are not implemented.
 - Desktop CI verifies Linux only so far; macOS/Windows shell builds are
   unverified (no fake matrix).
 - If registering an imported asset fails after the object was stored, an
@@ -120,9 +133,9 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Accept or replace ADR-013 (owner decision): the provisional pdf.js
-   reader works; PDFium would swap only the viewer layer.
-2. EPUB rendering for the reader; TASK 007 remainder (text search in doc,
-   highlight drawing tied to annotations).
-3. ADR-008 sandbox model → TASK 006 remainder (isolated inspection/extraction).
-4. Verify macOS/Windows shell builds in CI.
+1. Accept or replace ADR-013 (owner decision); accept ADR-008's
+   implemented process-isolation baseline and schedule sandbox hardening.
+2. Milestone 3 when approved: signed manifests, content blocks,
+   verification sweeps (handbook §12.1, §35).
+3. Verify macOS/Windows shell builds in CI; stream asset bytes to the
+   reader instead of whole-file fetch.

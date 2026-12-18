@@ -11,6 +11,7 @@ members = [
     "crates/abc-storage",
     "crates/abc-library",
     "crates/abc-application",
+    "workers/pdf-inspector",
 ]
 # The Tauri shell is its own package (depends on the crates above by path);
 # it is built by npm/tauri, not by the root workspace.
@@ -39,5 +40,8 @@ rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 sha2 = "0.11.3"
 cid = "0.11.4"
 multihash = "0.19.5"
+lopdf = "0.48.0"
+zip = "9.10.0"
+age = "0.13.0"
 
 tempfile = "3.27.0"

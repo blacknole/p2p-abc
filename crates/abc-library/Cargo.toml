@@ -9,11 +9,13 @@ description = "Local library services of P2P ABC: personal library, collections,
 [dependencies]
 abc-domain.workspace = true
 abc-application.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
 abc-storage.workspace = true
+lopdf.workspace = true
 tempfile.workspace = true
 
 [lints]

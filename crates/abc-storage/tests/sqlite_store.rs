@@ -146,6 +146,34 @@ fn duplicate_identifier_for_same_owner_is_rejected() {
 }
 
 #[test]
+fn encrypted_backup_roundtrip_and_wrong_passphrase_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteLibrary::open(dir.path().join("main.sqlite")).unwrap();
+    let work = sample_work();
+    store.create_work(&work, &[], &[]).unwrap();
+
+    let encrypted = dir.path().join("backup.age");
+    store
+        .backup_encrypted_to(&encrypted, "correct horse battery staple")
+        .unwrap();
+    // The encrypted file must not contain the plaintext title.
+    let bytes = std::fs::read(&encrypted).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("Three Easy Pieces"));
+
+    let restored_path = dir.path().join("restored.sqlite");
+    let restored = SqliteLibrary::restore_encrypted_from(
+        &encrypted,
+        "correct horse battery staple",
+        &restored_path,
+    )
+    .unwrap();
+    assert_eq!(restored.get_work(&work.id).unwrap().unwrap().work, work);
+
+    let bad_path = dir.path().join("bad.sqlite");
+    assert!(SqliteLibrary::restore_encrypted_from(&encrypted, "wrong", &bad_path).is_err());
+}
+
+#[test]
 fn backup_and_restore_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteLibrary::open(dir.path().join("main.sqlite")).unwrap();

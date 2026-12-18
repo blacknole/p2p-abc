@@ -58,19 +58,15 @@ fn assets_for_work(service: &Service, work_id: WorkId) -> Result<Vec<DigitalAsse
 }
 
 fn import_into(service: &Service, filename: &str, data: Vec<u8>) -> Result<ImportReport, String> {
-    // Until metadata editing exists, the work title comes from the file
-    // name (extension stripped); authors/identifiers stay empty.
-    let title = std::path::Path::new(filename)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Sin título")
-        .to_string();
+    // Title left empty on purpose: the import service fills it from the
+    // isolated inspector (PDF/EPUB metadata) and falls back to the file
+    // stem. Authors/identifiers stay empty until metadata editing lands.
     let outcome = service
         .import_document(ImportRequest {
             data,
             original_filename: filename.to_string(),
             work: CreateWorkRequest {
-                title,
+                title: String::new(),
                 subtitle: None,
                 abstract_text: None,
                 publication_year: None,

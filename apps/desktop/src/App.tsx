@@ -60,21 +60,24 @@ type LoadState =
   | { kind: "ready" }
   | { kind: "error"; message: string };
 
-function parseSavedPage(positionData: string): number {
+function parseSavedPosition(positionData: string): {
+  page: number;
+  cfi?: string;
+} {
   try {
     const parsed: unknown = JSON.parse(positionData);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "page" in parsed &&
-      typeof (parsed as { page: unknown }).page === "number"
-    ) {
-      return Math.max(1, (parsed as { page: number }).page);
+    if (typeof parsed === "object" && parsed !== null) {
+      const record = parsed as { page?: unknown; cfi?: unknown };
+      return {
+        page:
+          typeof record.page === "number" ? Math.max(1, record.page) : 1,
+        cfi: typeof record.cfi === "string" ? record.cfi : undefined,
+      };
     }
   } catch {
-    // Non-JSON legacy position data: start at page 1.
+    // Non-JSON legacy position data: start at the beginning.
   }
-  return 1;
+  return { page: 1 };
 }
 
 /**
@@ -90,6 +93,7 @@ function App() {
   const [selected, setSelected] = useState<WorkBundle | null>(null);
   const [assets, setAssets] = useState<DigitalAsset[]>([]);
   const [readerPage, setReaderPage] = useState(1);
+  const [epubCfi, setEpubCfi] = useState<string | undefined>(undefined);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [detailTitle, setDetailTitle] = useState("");
@@ -153,7 +157,11 @@ function App() {
         const saved = await invoke<ReadingProgress | null>("get_progress", {
           assetId: list[0].id,
         });
-        setReaderPage(saved ? parseSavedPage(saved.position_data) : 1);
+        const position = saved
+          ? parseSavedPosition(saved.position_data)
+          : { page: 1, cfi: undefined };
+        setReaderPage(position.page);
+        setEpubCfi(position.cfi);
         await loadAnnotations(list[0].id);
       } else {
         setReaderPage(1);
@@ -257,12 +265,38 @@ function App() {
     const asset = assets[0];
     if (!asset) return;
     try {
+      const positionData =
+        asset.format === "epub" && epubCfi
+          ? JSON.stringify({ cfi: epubCfi })
+          : JSON.stringify({ page: readerPage });
       await invoke("save_progress", {
         assetId: asset.id,
-        positionData: JSON.stringify({ page: readerPage }),
+        positionData,
         percent: null,
       });
-      setProgressMsg(`Posición guardada en la página ${readerPage}.`);
+      setProgressMsg(
+        asset.format === "epub"
+          ? "Posición EPUB guardada (CFI)."
+          : `Posición guardada en la página ${readerPage}.`,
+      );
+    } catch (error) {
+      setProgressMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function highlightSelection() {
+    const asset = assets[0];
+    const selected = window.getSelection()?.toString().trim() ?? "";
+    if (!asset || !selected) return;
+    try {
+      await invoke("add_annotation", {
+        assetId: asset.id,
+        annotationType: "highlight",
+        pageNumber: readerPage,
+        content: selected.slice(0, 500),
+      });
+      await loadAnnotations(asset.id);
+      setProgressMsg("Resaltado guardado como anotación.");
     } catch (error) {
       setProgressMsg(`Error: ${String(error)}`);
     }
@@ -397,7 +431,11 @@ function App() {
                 assetId={asset.id}
                 format={asset.format}
                 initialPage={readerPage}
-                onPageChange={setReaderPage}
+                initialCfi={epubCfi}
+                onLocation={(loc) => {
+                  setReaderPage(loc.page);
+                  if (loc.cfi) setEpubCfi(loc.cfi);
+                }}
               />
               <div className="row">
                 <button type="button" onClick={() => void saveProgress()}>
@@ -430,6 +468,16 @@ function App() {
                 </label>
                 <button type="button" onClick={() => void addAnnotation()}>
                   Añadir en página {readerPage}
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    // Keep the text selection alive for the click handler.
+                    e.preventDefault();
+                    void highlightSelection();
+                  }}
+                >
+                  Resaltar selección
                 </button>
               </div>
               <ul>

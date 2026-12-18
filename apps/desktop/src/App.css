@@ -72,8 +72,43 @@ select {
 }
 
 .reader canvas.page {
+  display: block;
   max-width: 100%;
   height: auto;
+  background: #fff;
+}
+
+.page-wrap {
+  position: relative;
+  display: inline-block;
   border: 1px solid rgba(128, 128, 128, 0.4);
   background: #fff;
+  line-height: 0;
+}
+
+/* pdf.js text layer overlaid on the canvas (selectable text). */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+}
+
+.textLayer span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: rgba(255, 230, 120, 0.55);
+}
+
+.epub-view {
+  height: 520px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  background: #fff;
+  overflow: hidden;
 }

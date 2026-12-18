@@ -528,6 +528,69 @@ impl SqliteLibrary {
         Ok(())
     }
 
+    /// Passphrase-encrypted backup (age format, TASK 008 remainder).
+    /// Produces an age-encrypted file containing a plain SQLite backup;
+    /// restore with [`Self::restore_encrypted_from`].
+    pub fn backup_encrypted_to(&self, dest: impl AsRef<Path>, passphrase: &str) -> PortResult<()> {
+        let tmp = std::env::temp_dir().join(format!(
+            "p2p-abc-plain-backup-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let result = (|| -> PortResult<()> {
+            self.backup_to(&tmp)?;
+            let mut plain = std::fs::File::open(&tmp)
+                .map_err(|e| PortError::storage(format!("open plain backup: {e}")))?;
+            let encrypted = std::fs::File::create(dest.as_ref())
+                .map_err(|e| PortError::storage(format!("create encrypted backup: {e}")))?;
+            let encryptor = age::Encryptor::with_user_passphrase(age::secrecy::SecretString::from(
+                passphrase.to_string(),
+            ));
+            let mut writer = encryptor
+                .wrap_output(encrypted)
+                .map_err(|e| PortError::storage(format!("age encryptor: {e}")))?;
+            std::io::copy(&mut plain, &mut writer)
+                .map_err(|e| PortError::storage(format!("age encrypt write: {e}")))?;
+            writer
+                .finish()
+                .map_err(|e| PortError::storage(format!("age encrypt finish: {e}")))?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&tmp);
+        result
+    }
+
+    /// Decrypts an age backup written by [`Self::backup_encrypted_to`]
+    /// into `dest_db` and opens it as a library.
+    pub fn restore_encrypted_from(
+        source: impl AsRef<Path>,
+        passphrase: &str,
+        dest_db: impl AsRef<Path>,
+    ) -> PortResult<Self> {
+        use std::io::Write;
+        let encrypted = std::fs::File::open(source.as_ref())
+            .map_err(|e| PortError::storage(format!("open encrypted backup: {e}")))?;
+        let decryptor = age::Decryptor::new(std::io::BufReader::new(encrypted))
+            .map_err(|e| PortError::storage(format!("age decryptor: {e}")))?;
+        let identity =
+            age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+        let identities: [&dyn age::Identity; 1] = [&identity];
+        let mut plain = decryptor
+            .decrypt(identities.into_iter())
+            .map_err(|e| PortError::storage(format!("age decrypt: {e}")))?;
+        let mut out = std::fs::File::create(dest_db.as_ref())
+            .map_err(|e| PortError::storage(format!("create restored db: {e}")))?;
+        std::io::copy(&mut plain, &mut out)
+            .map_err(|e| PortError::storage(format!("age decrypt write: {e}")))?;
+        out.flush()
+            .map_err(|e| PortError::storage(format!("flush restored db: {e}")))?;
+        drop(out);
+        Self::open(dest_db)
+    }
+
     fn rebuild_index_inner(conn: &Connection) -> PortResult<()> {
         conn.execute_batch(
             "DELETE FROM works_fts;

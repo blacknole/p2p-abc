@@ -13,6 +13,7 @@ rusqlite.workspace = true
 sha2.workspace = true
 cid.workspace = true
 multihash.workspace = true
+age.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

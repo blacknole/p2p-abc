@@ -23,3 +23,14 @@ TASK 006 builds any worker.
 TASK 006 cannot start its worker until this ADR is accepted with a concrete
 minimum model per platform. Until then: format identification by magic
 bytes and hashing only, no parsing of untrusted content in-process.
+
+## Implementation note (2026-12-18, status remains Proposed)
+
+A first worker exists: `workers/pdf-inspector` (separate binary process,
+lopdf for PDF / zip+OPF scan for EPUB). It reads one document from stdin,
+writes metadata JSON to stdout, has no network code and no filesystem
+access; the parent (`abc-library`) enforces a 10 s timeout, the 100 MiB
+import limit applies before spawning, and any worker failure degrades to
+filename fallback without rejecting the import. Remaining ADR scope:
+per-platform sandbox hardening (seccomp/landlock, macOS profiles,
+Windows AppContainer) and worker-based normalization/rebuild.

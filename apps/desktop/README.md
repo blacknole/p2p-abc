@@ -13,10 +13,11 @@ Commands: `ping`, `list_works` (optional search query), `work_assets`,
 `set_favorite`, `add_annotation`, `list_annotations`, `delete_annotation`.
 The library lives under the OS app-data dir
 (`<app_data>/p2p-abc/library.sqlite` + `objects-store/`). Explicit
-loading/empty/error states throughout. The PDF reader renders pages with
+loading/empty/error states throughout. The reader renders PDF with
 pdf.js (`pdfjs-dist` 6.5.438; ADR-013 still *Proposed* — provisional
-engine, navigation + progress only, no text layer yet); EPUB rendering
-is pending.
+engine) including a text layer, in-document search and
+selection-to-highlight annotations; EPUB renders with epub.js 0.3.93 and
+CFI-based progress.
 
 Versions are pinned in `package-lock.json` /
 `src-tauri/Cargo.lock` and recorded in `docs/ADR/0016-tauri-shell-versions.md`.
