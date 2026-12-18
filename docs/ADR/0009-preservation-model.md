@@ -1,7 +1,7 @@
 # ADR-0009 — Preservation model (replica diversity TBD)
 
-- **Status:** Proposed
-- **Date:** 2026-12-17
+- **Status:** Accepted (diversity definition)
+- **Date:** 2026-12-18 (decision; originally proposed 2026-12-17)
 - **Related:** handbook §13 (risk 5), Part VI; Milestone 6
 
 ## Context
@@ -43,3 +43,13 @@ network preservation pass that fetches + verifies scarce catalog assets
 - **Thresholds (current engine):** preserve when verified copies <= 2
   (or pinned), monitor at risk >= 3.0, ignore otherwise; quota always
   gates fetching.
+
+## Decision (accepted 2026-12-18)
+
+Adopt the evaluation's definition: independent copies are counted by
+distinct Ed25519 signer keys; observations carry a 7-day half-life
+decay and never count as copies. The deterministic `assess()` engine
+and thresholds (preserve at <=2 copies or pinned, monitor at risk
+>= 3.0, quota-gated fetching) are the accepted v1 behaviour. The
+Sybil weakness (cheap keys) is accepted explicitly; integrity never
+depends on these estimates because bytes are always verified.

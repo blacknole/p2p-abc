@@ -14,13 +14,17 @@ use abc_domain::Cid;
 use serde::{Deserialize, Serialize};
 
 /// Inputs for one preservation assessment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreservationInput {
     pub cid: Cid,
     /// Verified copies held by independent identities/devices.
+    /// Independence is counted by distinct Ed25519 signer keys
+    /// (ADR-009 accepted definition); devices of one identity collapse
+    /// into a single copy.
     pub verified_copies: usize,
-    /// Distinct peers that recently observed/announced this CID.
-    pub recent_observations: usize,
+    /// Decay-weighted recent observations (7-day half-life per ADR-009).
+    /// Observations influence urgency but never count as copies.
+    pub observations_weight: f64,
     pub size_bytes: u64,
     /// Remaining voluntary storage quota (bytes). `None` = unlimited.
     pub quota_remaining_bytes: Option<u64>,
@@ -71,13 +75,13 @@ pub fn assess(input: &PreservationInput) -> Assessment {
         input.verified_copies
     ));
     // Observation recency modulates confidence, never counts as copies.
-    let observation_abundance = (input.recent_observations.min(5) as f64) * 0.2;
-    if input.recent_observations == 0 {
+    let observation_abundance = input.observations_weight.min(5.0) * 0.2;
+    if input.observations_weight < 0.05 {
         reasons.push("no recent observations".to_string());
     } else {
         reasons.push(format!(
-            "{} recent peer observations (not copies)",
-            input.recent_observations
+            "{:.1} decay-weighted recent observations (not copies)",
+            input.observations_weight
         ));
     }
     let priority_boost = clamp_priority(input.community_priority) * 2.0;
@@ -171,7 +175,7 @@ mod tests {
         PreservationInput {
             cid: Cid::new("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevvtgnuhu3a").unwrap(),
             verified_copies,
-            recent_observations: 1,
+            observations_weight: 1.0,
             size_bytes: 1024,
             quota_remaining_bytes: Some(1_000_000),
             community_priority: 5,
@@ -188,7 +192,7 @@ mod tests {
     #[test]
     fn healthy_documents_are_ignored() {
         let mut healthy = input(6);
-        healthy.recent_observations = 5;
+        healthy.observations_weight = 5.0;
         healthy.community_priority = 1;
         let assessment = assess(&healthy);
         assert_eq!(assessment.decision, Decision::Ignore);

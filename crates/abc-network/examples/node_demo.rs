@@ -118,6 +118,21 @@ async fn main() {
     }
     let _ = std::io::stdout().flush();
 
+    if args.iter().any(|arg| arg == "--dht") {
+        let cid_text = arg_value(&args, "--fetch-cid").expect("--dht needs --fetch-cid <cid>");
+        let cid = Cid::new(cid_text).expect("--fetch-cid must be a CIDv1");
+        let mut providers = Vec::new();
+        for _ in 0..40 {
+            providers = node.dht_lookup(&cid).await;
+            if !providers.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        println!("DHT_PROVIDERS={providers:?}");
+        let _ = std::io::stdout().flush();
+    }
+
     if args.iter().any(|arg| arg == "--preservation") {
         // Wait until the peer's announcement lands in our catalog.
         let mut snapshot = node.catalog_snapshot().await;

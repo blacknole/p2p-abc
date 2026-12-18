@@ -161,6 +161,7 @@ function App() {
   const [devicesMsg, setDevicesMsg] = useState<string | null>(null);
   const [nodeStatus, setNodeStatus] = useState<NodeStatus | null>(null);
   const [preservationMsg, setPreservationMsg] = useState<string | null>(null);
+  const [dhtMsg, setDhtMsg] = useState<string | null>(null);
   const [syncPassphrase, setSyncPassphrase] = useState("");
   const [syncHex, setSyncHex] = useState("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -219,6 +220,24 @@ function App() {
       await loadDevices();
     } catch (error) {
       setDevicesMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function dhtLookup() {
+    const asset = assets[0];
+    if (!asset) return;
+    setDhtMsg("Buscando proveedores en la DHT…");
+    try {
+      const providers = await invoke<string[]>("dht_lookup", {
+        cid: asset.cid,
+      });
+      setDhtMsg(
+        providers.length > 0
+          ? `Proveedores DHT: ${providers.map((p) => `${p.slice(0, 12)}…`).join(", ")}`
+          : "Sin proveedores DHT conocidos para este CID.",
+      );
+    } catch (error) {
+      setDhtMsg(`Error: ${String(error)}`);
     }
   }
 
@@ -759,6 +778,16 @@ function App() {
         </button>
         {sweepMsg && <p role="status">{sweepMsg}</p>}
         {preservationMsg && <p role="status">{preservationMsg}</p>}
+        <div className="row">
+          <button
+            type="button"
+            disabled={!asset}
+            onClick={() => void dhtLookup()}
+          >
+            Buscar proveedores DHT (archivo seleccionado)
+          </button>
+        </div>
+        {dhtMsg && <p role="status">{dhtMsg}</p>}
       </section>
 
       <section aria-label="Colecciones">

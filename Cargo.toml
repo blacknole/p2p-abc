@@ -54,7 +54,7 @@ zip = "9.10.0"
 age = "0.13.0"
 ciborium = "0.2.2"
 ed25519-dalek = "3.0.0"
-libp2p = { version = "0.57.1", features = ["tcp", "tls", "noise", "yamux", "identify", "request-response", "mdns", "tokio", "macros"] }
+libp2p = { version = "0.57.1", features = ["tcp", "tls", "noise", "yamux", "identify", "request-response", "mdns", "tokio", "macros", "kad"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros"] }
 futures = "0.3.34"
 

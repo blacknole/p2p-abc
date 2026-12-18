@@ -157,6 +157,38 @@ async fn preservation_pass_fetches_scarce_asset_and_respects_quota() {
 }
 
 #[tokio::test]
+async fn dht_lookup_finds_provider_via_bootstrap_only() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    // C knows only A's bootstrap address: no catalog connection yet.
+    let mut config_c = config(dir_c.path());
+    config_c.bootstrap = vec![addr_a_peer];
+    let mut node_c = spawn_node(config_c).await.unwrap();
+
+    let mut found = Vec::new();
+    for _ in 0..60 {
+        found = node_c.dht_lookup(&cid).await;
+        if found.contains(&node_a.peer_id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        found.contains(&node_a.peer_id),
+        "DHT lookup should find A as provider, got {found:?}"
+    );
+
+    node_c.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
 async fn non_distributable_asset_is_refused() {
     // Same asset but consent left false on A: catalog query may still
     // answer NotFound (A only announces distributable assets) and a

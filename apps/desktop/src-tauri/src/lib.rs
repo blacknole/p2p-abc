@@ -476,6 +476,18 @@ async fn node_status(state: tauri::State<'_, AppState>) -> Result<NodeStatus, St
 }
 
 #[tauri::command]
+async fn dht_lookup(state: tauri::State<'_, AppState>, cid: String) -> Result<Vec<String>, String> {
+    let handle = wait_node(&state).await?;
+    let cid = abc_domain::Cid::new(cid).map_err(|e| e.to_string())?;
+    Ok(handle
+        .dht_lookup(&cid)
+        .await
+        .into_iter()
+        .map(|peer| peer.to_string())
+        .collect())
+}
+
+#[tauri::command]
 async fn preservation_pass(
     state: tauri::State<'_, AppState>,
 ) -> Result<PreservationPassReport, String> {
@@ -594,7 +606,8 @@ pub fn run() {
             pair_device,
             revoke_device,
             node_status,
-            preservation_pass
+            preservation_pass,
+            dht_lookup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

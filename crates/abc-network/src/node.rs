@@ -14,7 +14,7 @@
 #![allow(unreachable_code)]
 
 use crate::codec::CborCodec;
-use abc_application::{LibraryStore, ObjectStore};
+use abc_application::{LibraryStore, ObjectStore, Signer};
 use abc_domain::{
     AssetId, Cid, DigitalAsset, Manifestation, ProcessingStatus, RightsStatus, StorageClass,
     StorageObject, VerificationStatus, Work, WorkType,
@@ -31,7 +31,7 @@ use futures::StreamExt;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::NetworkBehaviour;
 use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,6 +134,10 @@ enum NodeCommand {
     },
     PreservationPass {
         reply: oneshot::Sender<Result<PreservationPassReport, String>>,
+    },
+    DhtLookup {
+        cid: Cid,
+        reply: oneshot::Sender<Vec<PeerId>>,
     },
     Shutdown,
 }
@@ -248,6 +252,27 @@ impl NodeHandle {
         }
     }
 
+    /// Restricted DHT lookup (ADR-006 accepted): providers only, by CID.
+    pub async fn dht_lookup(&self, cid: &Cid) -> Vec<PeerId> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DhtLookup {
+                cid: cid.clone(),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        tokio::time::timeout(Duration::from_secs(20), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
     pub async fn shutdown(&mut self) {
         let _ = self.commands.send(NodeCommand::Shutdown).await;
         if let Some(task) = self.task.take() {
@@ -264,6 +289,7 @@ struct AbcBehaviour {
     identify: libp2p::identify::Behaviour,
     mdns: libp2p::mdns::tokio::Behaviour,
     catalog: request_response::Behaviour<CborCodec<CatalogRequest, CatalogResponse>>,
+    kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
 }
 
@@ -282,6 +308,23 @@ impl AbcBehaviour {
                 [(StreamProtocol::new(CATALOG_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(10)),
             ),
+            kad: {
+                let mut kad_config =
+                    libp2p::kad::Config::new(StreamProtocol::new("/abc/kad/1.0.0"));
+                kad_config.set_query_timeout(Duration::from_secs(10));
+                {
+                    let mut kad = libp2p::kad::Behaviour::with_config(
+                        peer_id,
+                        libp2p::kad::store::MemoryStore::new(peer_id),
+                        kad_config,
+                    );
+                    // ADR-006 restricted Kad: serve provider records for
+                    // our own distributable CIDs. (Default Client mode only
+                    // auto-promotes with confirmed external addresses.)
+                    kad.set_mode(Some(libp2p::kad::Mode::Server));
+                    kad
+                }
+            },
             transfer: request_response::Behaviour::new(
                 [(
                     StreamProtocol::new(TRANSFER_PROTOCOL),
@@ -461,6 +504,24 @@ pub async fn spawn_node(
         .with_swarm_config(|cfg| cfg)
         .build();
 
+    for bootstrap in &config.bootstrap {
+        if let Some(peer) = peer_from_multiaddr(bootstrap) {
+            swarm
+                .behaviour_mut()
+                .kad
+                .add_address(&peer, bootstrap.clone());
+        }
+    }
+    let _ = swarm.behaviour_mut().kad.bootstrap();
+    for envelope in local_envelopes(&service, &identity) {
+        let _ = swarm
+            .behaviour_mut()
+            .kad
+            .start_providing(libp2p::kad::RecordKey::new(
+                &envelope.manifest.cid.as_str().as_bytes().to_vec(),
+            ));
+    }
+
     let listen_addr = config
         .listen_addr
         .clone()
@@ -490,13 +551,16 @@ pub async fn spawn_node(
             oneshot::Sender<Option<ManifestEnvelope>>,
         > = HashMap::new();
         let mut pending_fetches: HashMap<OutboundRequestId, PendingFetch> = HashMap::new();
-        let mut observations: HashMap<Cid, HashSet<PeerId>> = HashMap::new();
+        let mut observations: HashMap<Cid, HashMap<String, (i64, PeerId)>> = HashMap::new();
         let mut preservation_queue: VecDeque<ManifestEnvelope> = VecDeque::new();
         let mut preservation_report = PreservationPassReport::default();
         let mut preservation_reply: Option<
             oneshot::Sender<Result<PreservationPassReport, String>>,
         > = None;
         let mut preservation_request: Option<OutboundRequestId> = None;
+        let mut pending_dht: HashMap<libp2p::kad::QueryId, oneshot::Sender<Vec<PeerId>>> =
+            HashMap::new();
+        let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
         let preservation_quota = config.preservation_quota_bytes;
 
         loop {
@@ -507,6 +571,9 @@ pub async fn spawn_node(
                     match command {
                         NodeCommand::Shutdown => break,
                         NodeCommand::Dial(addr) => {
+                            if let Some(peer) = peer_from_multiaddr(&addr) {
+                                swarm.behaviour_mut().kad.add_address(&peer, addr.clone());
+                            }
                             if let Err(e) = swarm.dial(addr) { eprintln!("abc-node: dial failed: {e}"); }
                         }
                         NodeCommand::AnnounceAll => {
@@ -553,11 +620,25 @@ pub async fn spawn_node(
                                     if now > record.expires_at { continue; }
                                     if node_service.store().find_asset_by_cid(&cid).ok().flatten().is_some() { continue; }
                                     fresh_report.considered += 1;
-                                    let peers = observations.get(&cid).map(|set| set.len()).unwrap_or(0);
+                                    let own_key = node_identity.public_key_hex();
+                                    let signer_map = observations.get(&cid);
+                                    let verified_copies = signer_map
+                                        .map(|map| map.keys().filter(|key| *key != &own_key).count())
+                                        .unwrap_or(0);
+                                    let observations_weight: f64 = signer_map
+                                        .map(|map| {
+                                            map.values()
+                                                .map(|(observed_at, _peer)| {
+                                                    let age_secs = (now - *observed_at).max(0) as f64;
+                                                    (0.5f64).powf(age_secs / (7.0 * 24.0 * 3600.0))
+                                                })
+                                                .sum()
+                                        })
+                                        .unwrap_or(0.0);
                                     let input = PreservationInput {
                                         cid: cid.clone(),
-                                        verified_copies: 0,
-                                        recent_observations: peers,
+                                        verified_copies,
+                                        observations_weight,
                                         size_bytes: record.envelope.manifest.size_bytes,
                                         quota_remaining_bytes: remaining,
                                         community_priority: 5,
@@ -575,6 +656,20 @@ pub async fn spawn_node(
                                 preservation_reply = Some(reply);
                                 kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
                                 finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                            }
+                        }
+                        NodeCommand::DhtLookup { cid, reply } => {
+                            let cooled = dht_cooldowns
+                                .get(&cid)
+                                .map(|at| at.elapsed() < Duration::from_secs(10))
+                                .unwrap_or(false);
+                            if cooled {
+                                let _ = reply.send(Vec::new());
+                            } else {
+                                dht_cooldowns.insert(cid.clone(), std::time::Instant::now());
+                                let key = libp2p::kad::RecordKey::new(&cid.as_str().as_bytes().to_vec());
+                                let query_id = swarm.behaviour_mut().kad.get_providers(key);
+                                pending_dht.insert(query_id, reply);
                             }
                         }
                         NodeCommand::CatalogSnapshot { reply } => {
@@ -609,7 +704,9 @@ pub async fn spawn_node(
                             let _ = addr_tx.send(Some(address));
                         }
                         libp2p::swarm::SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                            let _ = swarm.behaviour_mut().kad.bootstrap();
                             for env in local_envelopes(&node_service, &node_identity) {
+                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 swarm.behaviour_mut().catalog.send_request(&peer_id, CatalogRequest::announce(env));
                             }
@@ -628,7 +725,7 @@ pub async fn spawn_node(
                                                 _ => None,
                                             };
                                             if let Some(env) = &found {
-                                                observations.entry(env.manifest.cid.clone()).or_default().insert(peer);
+                                                observations.entry(env.manifest.cid.clone()).or_default().insert(env.signer_public_key.clone(), (abc_library::now_secs(), peer));
                                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), true));
                                             }
                                             let _ = reply.send(found);
@@ -641,6 +738,24 @@ pub async fn spawn_node(
                                     }
                                 }
                                 _ => {}
+                            }
+                        }
+                        libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Kad(ev)) => {
+                            use libp2p::kad::{GetProvidersOk, QueryResult};
+                            if let libp2p::kad::Event::OutboundQueryProgressed { id, result, .. } = ev {
+                                // Only terminal GetProviders results resolve a lookup;
+                                // intermediate GetClosestPeers steps must not complete it.
+                                let completed = match result {
+                                    QueryResult::GetProviders(Ok(GetProvidersOk::FoundProviders { providers, .. })) => Some(providers.into_iter().collect::<Vec<_>>()),
+                                    QueryResult::GetProviders(Ok(GetProvidersOk::FinishedWithNoAdditionalRecord { .. })) => Some(Vec::new()),
+                                    QueryResult::GetProviders(Err(_)) => Some(Vec::new()),
+                                    _ => None,
+                                };
+                                if let Some(providers) = completed {
+                                    if let Some(reply) = pending_dht.remove(&id) {
+                                        let _ = reply.send(providers);
+                                    }
+                                }
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Transfer(ev)) => {
@@ -700,9 +815,16 @@ pub async fn spawn_node(
     })
 }
 
+fn peer_from_multiaddr(addr: &Multiaddr) -> Option<PeerId> {
+    addr.iter().find_map(|protocol| match protocol {
+        libp2p::multiaddr::Protocol::P2p(peer) => Some(peer),
+        _ => None,
+    })
+}
+
 fn kick_preservation_fetch(
     swarm: &mut Swarm<AbcBehaviour>,
-    observations: &HashMap<Cid, HashSet<PeerId>>,
+    observations: &HashMap<Cid, HashMap<String, (i64, PeerId)>>,
     queue: &mut VecDeque<ManifestEnvelope>,
     pending_fetches: &mut HashMap<OutboundRequestId, PendingFetch>,
     preservation_request: &mut Option<OutboundRequestId>,
@@ -715,7 +837,7 @@ fn kick_preservation_fetch(
     };
     let peer = observations
         .get(&envelope.manifest.cid)
-        .and_then(|set| set.iter().next().cloned())
+        .and_then(|map| map.values().next().map(|(_, peer)| *peer))
         .or_else(|| swarm.connected_peers().next().cloned());
     let Some(peer) = peer else {
         // Nobody to fetch from: drop the rest of the queue so the pass finishes.
@@ -749,7 +871,7 @@ fn handle_catalog_request(
     service: &Service,
     identity: &LocalIdentity,
     catalog: &mut HashMap<Cid, CatalogRecord>,
-    observations: &mut HashMap<Cid, HashSet<PeerId>>,
+    observations: &mut HashMap<Cid, HashMap<String, (i64, PeerId)>>,
     peer: PeerId,
     request: CatalogRequest,
     channel: request_response::ResponseChannel<CatalogResponse>,
@@ -762,7 +884,10 @@ fn handle_catalog_request(
                 observations
                     .entry(envelope.manifest.cid.clone())
                     .or_default()
-                    .insert(peer);
+                    .insert(
+                        envelope.signer_public_key.clone(),
+                        (abc_library::now_secs(), peer),
+                    );
                 catalog.insert(
                     envelope.manifest.cid.clone(),
                     CatalogRecord::new(envelope, abc_library::now_secs(), true),
