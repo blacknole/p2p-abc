@@ -143,6 +143,44 @@ impl ObjectStore for FileObjectStore {
     fn contains(&self, cid: &Cid) -> PortResult<bool> {
         Ok(self.absolute_path(cid).exists())
     }
+
+    fn list_object_paths(&self) -> PortResult<Vec<String>> {
+        let mut paths = Vec::new();
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> PortResult<()> {
+            let entries = fs::read_dir(dir)
+                .map_err(|e| PortError::storage(format!("list objects dir: {e}")))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| PortError::storage(format!("list objects: {e}")))?;
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out)?;
+                } else if let Ok(relative) = path.strip_prefix(root) {
+                    out.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            Ok(())
+        }
+        let objects_dir = self.root.join("objects");
+        if objects_dir.exists() {
+            walk(&self.root, &objects_dir, &mut paths)?;
+        }
+        paths.sort();
+        Ok(paths)
+    }
+
+    fn remove_object(&self, relative_path: &str) -> PortResult<u64> {
+        abc_domain::validate_relative_store_path(relative_path)?;
+        let path = self.root.join(relative_path);
+        match fs::metadata(&path) {
+            Ok(metadata) => {
+                let size = metadata.len();
+                fs::remove_file(&path)
+                    .map_err(|e| PortError::storage(format!("remove object: {e}")))?;
+                Ok(size)
+            }
+            Err(_) => Ok(0),
+        }
+    }
 }
 
 /// In-memory object store for tests and development.
@@ -187,6 +225,35 @@ impl ObjectStore for InMemoryObjectStore {
             .lock()
             .map_err(|_| PortError::storage("object store lock poisoned"))?
             .contains_key(cid))
+    }
+
+    fn list_object_paths(&self) -> PortResult<Vec<String>> {
+        let objects = self
+            .objects
+            .lock()
+            .map_err(|_| PortError::storage("object store lock poisoned"))?;
+        let mut paths: Vec<String> = objects.keys().map(FileObjectStore::relative_path).collect();
+        paths.sort();
+        Ok(paths)
+    }
+
+    fn remove_object(&self, relative_path: &str) -> PortResult<u64> {
+        abc_domain::validate_relative_store_path(relative_path)?;
+        let mut objects = self
+            .objects
+            .lock()
+            .map_err(|_| PortError::storage("object store lock poisoned"))?;
+        let cid = objects
+            .keys()
+            .find(|cid| FileObjectStore::relative_path(cid) == relative_path)
+            .cloned();
+        match cid {
+            Some(cid) => Ok(objects
+                .remove(&cid)
+                .map(|bytes| bytes.len() as u64)
+                .unwrap_or(0)),
+            None => Ok(0),
+        }
     }
 }
 

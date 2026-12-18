@@ -835,6 +835,47 @@ impl LibraryStore for SqliteLibrary {
         Self::rebuild_index_inner(&conn)
     }
 
+    fn replace_work_authors(&self, work_id: &WorkId, authors: &[AuthorEntry]) -> PortResult<()> {
+        for entry in authors {
+            entry.author.validate()?;
+        }
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM work_authors WHERE work_id = ?1",
+            [work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        for entry in authors {
+            tx.execute(
+                "INSERT INTO authors (id, display_name, given_name, family_name, orcid)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO NOTHING",
+                params![
+                    entry.author.id.to_string(),
+                    entry.author.display_name,
+                    entry.author.given_name,
+                    entry.author.family_name,
+                    entry.author.orcid
+                ],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO work_authors (work_id, author_id, author_order, role)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    work_id.to_string(),
+                    entry.author.id.to_string(),
+                    entry.order,
+                    entry.role
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Self::rebuild_index_inner(&conn)
+    }
+
     fn create_manifestation(&self, manifestation: &Manifestation) -> PortResult<()> {
         self.create_manifestation_with_identifiers(manifestation, &[])
     }

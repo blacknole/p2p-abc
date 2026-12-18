@@ -153,6 +153,27 @@ impl LibraryStore for InMemoryLibrary {
         Ok(())
     }
 
+    fn replace_work_authors(&self, work_id: &WorkId, authors: &[AuthorEntry]) -> PortResult<()> {
+        for entry in authors {
+            entry.author.validate()?;
+        }
+        let mut inner = self.lock()?;
+        if !inner.works.contains_key(work_id) {
+            return Err(PortError::not_found(format!("work {work_id}")));
+        }
+        inner.author_links.retain(|(id, _, _, _)| id != work_id);
+        for entry in authors {
+            inner
+                .authors
+                .entry(entry.author.id)
+                .or_insert_with(|| entry.author.clone());
+            inner
+                .author_links
+                .push((*work_id, entry.author.id, entry.order, entry.role.clone()));
+        }
+        Ok(())
+    }
+
     fn create_manifestation(&self, manifestation: &Manifestation) -> PortResult<()> {
         self.create_manifestation_with_identifiers(manifestation, &[])
     }
