@@ -364,8 +364,8 @@ mod tests {
                 "version",
                 "work_id",
                 "asset_id",
-                "size_bytes",
                 "created_at",
+                "size_bytes",
                 "manifestation_id"
             ]
         );
