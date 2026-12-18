@@ -96,8 +96,8 @@ async fn two_nodes_announce_query_transfer_and_restart() {
     let local = node_b.find_local_asset(&cid).await.unwrap();
     assert_eq!(local.id, asset_id);
     assert!(
-        !local.distribution_consent,
-        "received assets never auto-share"
+        local.distribution_consent,
+        "received copies are distributable too (free-distribution policy)"
     );
 
     node_b.shutdown().await;
@@ -227,10 +227,12 @@ async fn preservation_autopass_fetches_without_manual_command() {
 }
 
 #[tokio::test]
-async fn non_distributable_asset_is_refused() {
-    // Same asset but consent left false on A: catalog query may still
-    // answer NotFound (A only announces distributable assets) and a
-    // direct fetch is refused by the transfer handler.
+async fn private_rights_asset_is_announced_and_served() {
+    // Free-distribution policy (owner decision, ADR-012 addendum
+    // 18/12/2026): neither the rights declaration nor consent gates
+    // announcement/serving. A `Private`-rights asset is announced,
+    // discovered by catalog query and fetched (verified) like any
+    // other. (Pre-addendum this test asserted refusal.)
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let cid = {
@@ -269,9 +271,23 @@ async fn non_distributable_asset_is_refused() {
     node_b.dial(addr_a_peer).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let queried = node_b.query_catalog(&cid).await;
-    assert!(queried.is_none(), "private asset must not be announced");
-    assert!(node_b.find_local_asset(&cid).await.is_none());
+    let mut envelope = None;
+    for _ in 0..50 {
+        if let Some(env) = node_b.query_catalog(&cid).await {
+            envelope = Some(env);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let envelope =
+        envelope.expect("private-rights asset must be announced under free-distribution policy");
+    assert_eq!(envelope.manifest.cid, cid);
+    node_b.fetch_asset(&envelope).await.unwrap();
+    let local = node_b.find_local_asset(&cid).await.unwrap();
+    assert!(
+        local.distribution_consent,
+        "received copy also presumed consent"
+    );
 
     node_b.shutdown().await;
     node_a.shutdown().await;

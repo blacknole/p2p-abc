@@ -187,6 +187,14 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   Syscall-level sandboxing (seccomp/landlock/AppContainer) remains
   future ADR scope (needs `unsafe`-forbidden mechanisms by design).
 
+- [x] **Free-distribution policy (owner decision, ADR-012 addendum)**
+  (18/12/2026, local stacked branch): distribution consent is presumed
+  `true` on import/receive/normalize, and announcement, Kad providing
+  and transfer serving no longer gate on consent or `rights_status`
+  (rights kept as provenance). The previously-refused private-rights
+  asset is now announced and fetched (test rewritten accordingly);
+  handbook §27 divergence recorded in the ADR, handbook untouched.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).

@@ -336,8 +336,10 @@ pub struct DigitalAsset {
 }
 
 impl DigitalAsset {
-    /// Distribution requires explicit consent **and** a permitting rights
-    /// status on the parent Manifestation (handbook §27, ADR-012).
+    /// Historical gate (handbook §27, ADR-012 as originally accepted):
+    /// explicit consent **and** permitting rights. Since the owner
+    /// addendum of 18/12/2026 the network layer no longer consults
+    /// this; it remains as a provenance classification helper.
     pub fn can_distribute(&self, rights: RightsStatus) -> bool {
         self.distribution_consent && rights.permits_distribution()
     }
