@@ -376,6 +376,39 @@ fn add_to_collection(
 }
 
 #[tauri::command]
+fn gc_orphans(state: tauri::State<'_, AppState>) -> Result<abc_library::GcReport, String> {
+    state.service.gc_orphans().map_err(err)
+}
+
+#[tauri::command]
+fn update_work_authors(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+    names: Vec<String>,
+) -> Result<WorkBundle, String> {
+    let authors = names
+        .iter()
+        .map(|name| {
+            let trimmed = name.trim();
+            let (given, family) = match trimmed.rsplit_once(' ') {
+                Some((given, family)) => (Some(given.to_string()), Some(family.to_string())),
+                None => (None, None),
+            };
+            abc_library::NewAuthor {
+                display_name: trimmed.to_string(),
+                given_name: given,
+                family_name: family,
+                orcid: None,
+            }
+        })
+        .collect();
+    state
+        .service
+        .update_work_authors(parse_id(&work_id, "work")?, authors)
+        .map_err(err)
+}
+
+#[tauri::command]
 fn create_manifest(
     state: tauri::State<'_, AppState>,
     work_id: String,
@@ -642,6 +675,8 @@ pub fn run() {
             list_collections,
             create_collection,
             add_to_collection,
+            gc_orphans,
+            update_work_authors,
             create_manifest,
             verification_sweep,
             export_signed_collection,

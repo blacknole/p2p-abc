@@ -94,6 +94,12 @@ interface NodeStatus {
   listen_addr: string | null;
 }
 
+interface GcReport {
+  scanned: number;
+  removed: number;
+  bytes_freed: number;
+}
+
 interface PreservationPassReport {
   considered: number;
   preserved: string[];
@@ -142,6 +148,7 @@ function App() {
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [detailTitle, setDetailTitle] = useState("");
+  const [detailAuthors, setDetailAuthors] = useState("");
   const [detailYear, setDetailYear] = useState("");
   const [detailMsg, setDetailMsg] = useState<string | null>(null);
   const [readingStatus, setReadingStatus] = useState("pending");
@@ -413,6 +420,7 @@ function App() {
   async function selectWork(bundle: WorkBundle) {
     setSelected(bundle);
     setDetailTitle(bundle.work.title);
+    setDetailAuthors(bundle.authors.map((a) => a.author.display_name).join(", "));
     setDetailYear(
       bundle.work.publication_year ? String(bundle.work.publication_year) : "",
     );
@@ -487,6 +495,37 @@ function App() {
       await refresh(query);
     } catch (error) {
       setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function saveAuthors() {
+    if (!selected) return;
+    try {
+      const names = detailAuthors
+        .split(",")
+        .map((name) => name.trim())
+        .filter((name) => name.length > 0);
+      const updated = await invoke<WorkBundle>("update_work_authors", {
+        workId: selected.work.id,
+        names,
+      });
+      setSelected(updated);
+      setDetailMsg("Autores guardados.");
+      await refresh(query);
+    } catch (error) {
+      setDetailMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function runGc() {
+    setSweepMsg("Buscando huérfanos…");
+    try {
+      const report = await invoke<GcReport>("gc_orphans");
+      setSweepMsg(
+        `GC: ${report.scanned} objetos revisados, ${report.removed} huérfanos eliminados (${report.bytes_freed} bytes).`,
+      );
+    } catch (error) {
+      setSweepMsg(`Error: ${String(error)}`);
     }
   }
 
@@ -680,6 +719,17 @@ function App() {
             <button type="button" onClick={() => void saveMetadata()}>
               Guardar metadatos
             </button>
+            <label>
+              Autores (separados por comas)
+              <input
+                type="text"
+                value={detailAuthors}
+                onChange={(e) => setDetailAuthors(e.currentTarget.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void saveAuthors()}>
+              Guardar autores
+            </button>
           </div>
 
           <div className="row">
@@ -796,6 +846,9 @@ function App() {
         <h2>Verificación de integridad</h2>
         <button type="button" onClick={() => void runSweep()}>
           Ejecutar sweep de verificación
+        </button>{" "}
+        <button type="button" onClick={() => void runGc()}>
+          Limpiar huérfanos
         </button>{" "}
         <button type="button" onClick={() => void runPreservationPass()}>
           Pasada de preservación (red)

@@ -98,6 +98,10 @@ pub trait ObjectStore: Send + Sync {
     fn read(&self, cid: &Cid) -> PortResult<Vec<u8>>;
     fn verify(&self, cid: &Cid) -> PortResult<bool>;
     fn contains(&self, cid: &Cid) -> PortResult<bool>;
+    /// Relative paths of all objects physically present (for GC sweeps).
+    fn list_object_paths(&self) -> PortResult<Vec<String>>;
+    /// Removes one object by relative path; returns bytes freed (0 if absent).
+    fn remove_object(&self, relative_path: &str) -> PortResult<u64>;
 }
 
 /// One author contribution to a work.
@@ -128,6 +132,7 @@ pub trait LibraryStore: Send + Sync {
     fn get_work(&self, id: &WorkId) -> PortResult<Option<WorkBundle>>;
     fn list_works(&self) -> PortResult<Vec<WorkBundle>>;
     fn update_work(&self, work: &Work) -> PortResult<()>;
+    fn replace_work_authors(&self, work_id: &WorkId, authors: &[AuthorEntry]) -> PortResult<()>;
 
     // Manifestations (editions)
     fn create_manifestation(&self, manifestation: &Manifestation) -> PortResult<()>;

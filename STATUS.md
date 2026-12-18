@@ -5,11 +5,12 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestones 1–3 done locally; Milestone 2 (reader) substantially done.**
-M3 landed 18/12/2026: signed manifests (Ed25519+CBOR), 1 MiB content
-blocks persisted (migration 0004), verification sweeps. Next milestone:
-M4 P2P foundation (libp2p) — needs ADR-006 privacy + ADR-014 key custody
-decisions first.
+**Milestones 1–8 cores done and merged to `main` (PRs #1–#4);
+Milestone 2 (reader) substantially done.** All owner decisions are
+recorded (AGPL-3.0, pdf.js, keychain custody, restricted Kad,
+signer-key diversity). Remaining: reader remainder, auto-sync on
+connect, multi-node campaigns, publishing the repo on owner order,
+and M9 mobile (deferred).
 
 ## Completed
 
@@ -158,48 +159,42 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Desktop CI matrix verified green on Ubuntu/Windows/macOS runners
   (18/12/2026, run 50260386310); only Node-20 deprecation warnings on
   the pinned actions remain.
-- Manifest CBOR is canonical (RFC 8949 §4.2 core deterministic, tested)
-  and CDDL schemas live in `protocols/`; protocol (catalog/transfer)
-  messages still use struct-order encoding pending the same treatment.
-  Identity passphrase custody is the interim age-file (ADR-014 pending
-  keychain decision); decryption accepts scrypt logN up to 22 because
+- CBOR is canonical (RFC 8949 §4.2) for signed manifests and protocol
+  messages; CDDL schemas live in `protocols/`. Restricted Kad
+  (ADR-006 Accepted) is implemented: CID-only provider records,
+  server mode, 10 s lookup cooldown, verified against the NAS.
+  Identity custody (ADR-014 Accepted): OS keychain primary with
+  age-file fallback; decryption accepts scrypt logN up to 22 because
   age's calibration can otherwise reject our own files encrypted under
   different machine load (found by the desktop smoke launch, 18/12/2026).
-  DHT/Kad discovery deliberately not implemented:
-  ADR-006 privacy design (DHT queries leak interests) must come first;
-  manual bootstrap + mDNS cover the verified two-node flows.
-- If registering an imported asset fails after the object was stored, an
-  orphan object file may remain in the store (harmless, unreferenced;
-  garbage collection belongs to a later milestone).
-- `update_work` changes bibliographic fields but not author links.
-- The in-memory adapter does not enforce DB foreign keys (service layer
-  guards the main paths); SQLite is the correctness reference.
+- Orphan object files (import stored bytes but DB registration failed)
+  are reclaimed by the manual GC sweep (`gc_orphans` service + shell
+  button); the in-memory adapter does not enforce DB foreign keys
+  (service layer guards the main paths); SQLite is the correctness
+  reference.
 - Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo)
   but the GitHub repository stays **private until the owner says
-  publish** — do not flip visibility without that order.
-- GitHub repo created 17/12/2026: `blacknole/p2p-abc` (private until the
-  licence ADR-011 is decided). `main` = TASK 001 foundation commit;
-  `agente/repository-foundation` and `agente/minimal-local-library` pushed.
-- Two-node test topology verified 17/12/2026 (see `docs/NETWORK.md`):
+  publish** — do not flip visibility without that order. `main`
+  contains everything through PR #4 (live sync + reader streaming);
+  `agente/*` branches remain as history.
+- Two-node test topology verified 17-18/12/2026 (see `docs/NETWORK.md`):
   PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
-  (~70 ms via DERP Madrid while on different networks); a demo library
-  copied to `/volume1/docker/p2p-abc-test/library-v1` on the NAS verified
-  there (SQLite integrity + object hash). NAS has no git/rustc yet.
+  (~70 ms via DERP Madrid while on different networks); demo library,
+  real transfers, preservation pass and DHT lookup all verified
+  cross-machine. NAS has no git/rustc; nodes run there as musl-static
+  binaries.
 
-## Decisions pending (ADR — all currently *Proposed*)
+## Decisions pending
 
-- ADR-008 sandboxing model per platform · ADR-011 licence · ADR-012 rights model.
-- ADR-013 PDF engine (pdf.js vs PDFium) · ADR-014 key storage (keychain vs passphrase).
-- ADR-006 DHT privacy · ADR-009 replica diversity / anti-Sybil definition.
-- Exact dependency versions are chosen per task after registry verification
-  (AGENTS.md §5) — none selected yet, by design.
+- ADR-008 sandbox hardening schedule (process-isolation baseline is
+  implemented and accepted by owner deferral 18/12/2026; seccomp/
+  landlock/AppContainer are future work).
+- All other ADRs are Accepted: 001–007, 009–016 (008 remains Proposed
+  only for the hardening roadmap).
 
 ## Next steps
 
-1. Accept or replace ADR-013 (owner decision); accept ADR-008's
-   implemented process-isolation baseline and schedule sandbox hardening.
-2. Milestone 4 (when approved): `abc-protocol` (CBOR schemas) +
-   `abc-network` (libp2p) two-node transfer PC↔NAS over Tailscale —
-   needs ADR-006 (DHT privacy) design work first.
-3. Verify macOS/Windows shell builds in CI; stream asset bytes to the
-   reader instead of whole-file fetch.
+1. Reader remainder: drawn highlight rectangles, EPUB in-book search/TOC.
+2. Auto-sync on connect for paired devices (today: manual push/bundles).
+3. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
+4. Publish the repository when the owner orders it (AGPL-3.0 ready).

@@ -157,6 +157,14 @@ impl ImportOutcome {
     }
 }
 
+/// Result of [`LibraryService::gc_orphans`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct GcReport {
+    pub scanned: usize,
+    pub removed: usize,
+    pub bytes_freed: u64,
+}
+
 /// One object outcome of a verification sweep.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SweepEntry {
@@ -591,6 +599,60 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
 
     /// Recomputes the object hash and records the outcome in
     /// `storage_objects.verification_status` (integrity truth).
+    /// Replaces a work's author list (order = input order).
+    pub fn update_work_authors(
+        &self,
+        work_id: WorkId,
+        authors: Vec<NewAuthor>,
+    ) -> ServiceResult<WorkBundle> {
+        self.get_work(work_id)?;
+        let entries: Vec<AuthorEntry> = authors
+            .iter()
+            .enumerate()
+            .map(|(index, author)| AuthorEntry {
+                author: Author {
+                    id: AuthorId::new_v7(),
+                    display_name: author.display_name.clone(),
+                    given_name: author.given_name.clone(),
+                    family_name: author.family_name.clone(),
+                    orcid: author.orcid.clone(),
+                },
+                order: index as i64,
+                role: "author".to_string(),
+            })
+            .collect();
+        for entry in &entries {
+            entry.author.validate()?;
+        }
+        self.store.replace_work_authors(&work_id, &entries)?;
+        self.get_work(work_id)
+    }
+
+    /// Garbage-collects object files not referenced by any
+    /// `storage_objects` row (e.g. imports whose DB registration failed).
+    pub fn gc_orphans(&self) -> ServiceResult<GcReport> {
+        let referenced: std::collections::HashSet<String> = self
+            .store
+            .list_storage_objects()?
+            .into_iter()
+            .map(|object| object.file_path)
+            .collect();
+        let present = self.objects.list_object_paths()?;
+        let mut report = GcReport {
+            scanned: present.len(),
+            removed: 0,
+            bytes_freed: 0,
+        };
+        for relative_path in present {
+            if referenced.contains(&relative_path) {
+                continue;
+            }
+            report.bytes_freed += self.objects.remove_object(&relative_path)?;
+            report.removed += 1;
+        }
+        Ok(report)
+    }
+
     /// Explicit distribution consent gate (ADR-012): never implied by
     /// import or possession; publishing also needs permitting rights.
     pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
