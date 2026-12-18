@@ -22,8 +22,9 @@ use sha2::{Digest, Sha256};
 /// fixed 1 MiB is the Milestone 3 choice).
 pub const BLOCK_SIZE: u64 = 1024 * 1024;
 
-/// Current manifest format version.
-pub const MANIFEST_VERSION: u32 = 1;
+/// Current manifest format version. v2 = canonical CBOR payload
+/// (v1 used struct-field order; pre-release, no compat shim).
+pub const MANIFEST_VERSION: u32 = 2;
 
 fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -200,6 +201,9 @@ pub fn sign_manifest(manifest: &Manifest, signer: &dyn Signer) -> PortResult<Man
 /// Cryptographically verifies an envelope: signature over the CBOR
 /// encoding of the manifest under the claimed signer public key.
 pub fn verify_envelope(envelope: &ManifestEnvelope) -> bool {
+    if envelope.manifest.version != MANIFEST_VERSION {
+        return false;
+    }
     let Ok(payload) = encode_manifest(&envelope.manifest) else {
         return false;
     };

@@ -118,6 +118,29 @@ async fn main() {
     }
     let _ = std::io::stdout().flush();
 
+    if args.iter().any(|arg| arg == "--preservation") {
+        // Wait until the peer's announcement lands in our catalog.
+        let mut snapshot = node.catalog_snapshot().await;
+        for _ in 0..50 {
+            if !snapshot.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            snapshot = node.catalog_snapshot().await;
+        }
+        println!("CATALOG entries={} views={snapshot:?}", snapshot.len());
+        let _ = std::io::stdout().flush();
+        let report = node
+            .preservation_pass()
+            .await
+            .expect("preservation pass");
+        println!(
+            "PRESERVATION considered={} preserved={:?} skipped_quota={}",
+            report.considered, report.preserved, report.skipped_quota
+        );
+        let _ = std::io::stdout().flush();
+    }
+
     if let Some(cid_text) = arg_value(&args, "--fetch-cid") {
         let cid = Cid::new(cid_text).expect("--fetch-cid must be a CIDv1");
         let mut envelope = None;

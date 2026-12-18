@@ -59,3 +59,11 @@ work `(recibido) …`, consent 0, object `verified`, 1 content block).
 Both nodes were stopped after the test; NAS data remains under
 `/volume1/docker/p2p-abc-test/node-nas`. The NAS has no git/rustc;
 the static-binary route avoids needing them there.
+
+**Preservation pass verified 2026-12-18:** with the same NAS node
+seeding, a fresh PC node ran `--preservation`: catalog showed the asset
+as `observed`, the M6 assessment decided Preserve (0 verified copies),
+and the PC fetched + verified it (preserved=[CID], 1 block persisted).
+A zero-quota node in the in-process test skips without fetching.
+Discovery beyond manual bootstrap/mDNS (Kad) awaits the ADR-006
+privacy decision — see the evaluation appended to that ADR.
