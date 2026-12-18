@@ -41,8 +41,8 @@ sin incentivos financieros, sin nube obligatoria.
 - Decidir ADR-013 (motor PDF: pdf.js provisional vs PDFium) y endurecer sandbox del worker (ADR-008)
 - Milestone 4: protocolo CBOR + libp2p, transferencia PC↔NAS (requiere ADR-006)
 - CI de escritorio para macOS/Windows (Linux verificado; ADR-0016)
-- Decidir licencia (ADR-011) y pasar el repo a público
-  (repo creado: `blacknole/p2p-abc` privado, ramas subidas; topología PC↔NAS por Tailscale verificada)
+- Publicar el repo cuando el dueño lo ordene (licencia AGPL-3.0 decidida
+  e implementada ADR-011; repo `blacknole/p2p-abc` privado por decisión expresa)
 
 ### Hechas
 

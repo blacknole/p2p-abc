@@ -170,7 +170,9 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - `update_work` changes bibliographic fields but not author links.
 - The in-memory adapter does not enforce DB foreign keys (service layer
   guards the main paths); SQLite is the correctness reference.
-- No `LICENSE` file: licence choice is pending ADR-011.
+- Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo)
+  but the GitHub repository stays **private until the owner says
+  publish** — do not flip visibility without that order.
 - GitHub repo created 17/12/2026: `blacknole/p2p-abc` (private until the
   licence ADR-011 is decided). `main` = TASK 001 foundation commit;
   `agente/repository-foundation` and `agente/minimal-local-library` pushed.
