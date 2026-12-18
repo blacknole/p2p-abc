@@ -253,7 +253,6 @@ pub struct CollectionImportReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abc_application::Signer as _;
     use abc_domain::WorkType;
     use abc_storage::{InMemoryLibrary, InMemoryObjectStore, LocalIdentity};
 
