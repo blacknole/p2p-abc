@@ -26,6 +26,7 @@ serde_json = "1"
 abc-application = { path = "../../../crates/abc-application" }
 abc-domain = { path = "../../../crates/abc-domain" }
 abc-library = { path = "../../../crates/abc-library" }
+abc-metadata = { path = "../../../crates/abc-metadata" }
 abc-storage = { path = "../../../crates/abc-storage" }
 
 [dev-dependencies]

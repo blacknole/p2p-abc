@@ -14,8 +14,12 @@ use abc_domain::{
     Annotation, AnnotationType, DigitalAsset, LibraryItem, ReadingProgress, ReadingStatus,
     RightsStatus, WorkId, WorkType,
 };
-use abc_library::{CreateWorkRequest, ImportRequest, LibraryService, ServiceError};
-use abc_storage::{FileObjectStore, SqliteLibrary};
+use abc_library::{
+    CollectionImportReport, CreateWorkRequest, ImportRequest, LibraryService, ServiceError,
+    SweepReport, SyncReport,
+};
+use abc_metadata::{CollectionEnvelope, ManifestEnvelope};
+use abc_storage::{FileObjectStore, LocalIdentity, SqliteLibrary};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
@@ -24,6 +28,29 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 
 pub struct AppState {
     service: Arc<Service>,
+    identity: Arc<LocalIdentity>,
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err("hex payload has odd length".to_string());
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let hi = char::from(bytes[index]).to_digit(16).ok_or("invalid hex")? as u8;
+        let lo = char::from(bytes[index + 1])
+            .to_digit(16)
+            .ok_or("invalid hex")? as u8;
+        out.push((hi << 4) | lo);
+        index += 2;
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -268,6 +295,111 @@ fn delete_annotation(
 }
 
 #[tauri::command]
+fn list_collections(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<abc_domain::Collection>, String> {
+    state
+        .service
+        .store()
+        .list_collections()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_collection(
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> Result<abc_domain::Collection, String> {
+    state.service.create_collection(name, None).map_err(err)
+}
+
+#[tauri::command]
+fn add_to_collection(
+    state: tauri::State<'_, AppState>,
+    collection_id: String,
+    work_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .add_to_collection(
+            parse_id(&collection_id, "collection")?,
+            parse_id(&work_id, "work")?,
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+fn create_manifest(
+    state: tauri::State<'_, AppState>,
+    work_id: String,
+    asset_id: String,
+) -> Result<ManifestEnvelope, String> {
+    state
+        .service
+        .create_signed_manifest(
+            &*state.identity,
+            parse_id(&work_id, "work")?,
+            parse_id(&asset_id, "asset")?,
+        )
+        .map_err(err)
+}
+
+#[tauri::command]
+fn verification_sweep(state: tauri::State<'_, AppState>) -> Result<SweepReport, String> {
+    state.service.verification_sweep().map_err(err)
+}
+
+#[tauri::command]
+fn export_signed_collection(
+    state: tauri::State<'_, AppState>,
+    collection_id: String,
+) -> Result<String, String> {
+    let envelope = state
+        .service
+        .create_signed_collection(&*state.identity, parse_id(&collection_id, "collection")?)
+        .map_err(err)?;
+    serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_signed_collection(
+    state: tauri::State<'_, AppState>,
+    json: String,
+) -> Result<CollectionImportReport, String> {
+    let envelope: CollectionEnvelope =
+        serde_json::from_str(&json).map_err(|e| format!("bad collection JSON: {e}"))?;
+    state
+        .service
+        .import_signed_collection(&envelope)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn export_sync_hex(
+    state: tauri::State<'_, AppState>,
+    passphrase: String,
+) -> Result<String, String> {
+    let ciphertext = state
+        .service
+        .export_sync_encrypted(&passphrase)
+        .map_err(err)?;
+    Ok(hex_encode(&ciphertext))
+}
+
+#[tauri::command]
+fn import_sync_hex(
+    state: tauri::State<'_, AppState>,
+    hex: String,
+    passphrase: String,
+) -> Result<SyncReport, String> {
+    let ciphertext = hex_decode(hex.trim()).map_err(|e| e.to_string())?;
+    state
+        .service
+        .import_sync_encrypted(&ciphertext, &passphrase)
+        .map_err(err)
+}
+
+#[tauri::command]
 fn save_progress(
     state: tauri::State<'_, AppState>,
     asset_id: String,
@@ -296,8 +428,20 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let objects = FileObjectStore::new(root.join("objects-store"))
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            // Interim custody (ADR-014 pending a keychain/passphrase UI):
+            // passphrase from the environment, dev default with a warning.
+            let passphrase = std::env::var("P2P_ABC_PASSPHRASE")
+                .unwrap_or_else(|_| "p2p-abc-dev-passphrase".to_string());
+            if std::env::var("P2P_ABC_PASSPHRASE").is_err() {
+                eprintln!(
+                    "WARNING: P2P_ABC_PASSPHRASE not set; using the dev default identity passphrase"
+                );
+            }
+            let identity = LocalIdentity::load_or_create(root.join("identity.age"), &passphrase)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             app.manage(AppState {
                 service: Arc::new(LibraryService::new(store, objects)),
+                identity: Arc::new(identity),
             });
             Ok(())
         })
@@ -316,7 +460,16 @@ pub fn run() {
             set_favorite,
             add_annotation,
             list_annotations,
-            delete_annotation
+            delete_annotation,
+            list_collections,
+            create_collection,
+            add_to_collection,
+            create_manifest,
+            verification_sweep,
+            export_signed_collection,
+            import_signed_collection,
+            export_sync_hex,
+            import_sync_hex
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

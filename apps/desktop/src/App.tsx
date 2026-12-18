@@ -55,6 +55,34 @@ interface ImportReport {
   asset: DigitalAsset;
 }
 
+interface Collection {
+  id: string;
+  name: string;
+}
+
+interface SweepReport {
+  verified: number;
+  failed: number;
+  missing: number;
+}
+
+interface ManifestEnvelope {
+  manifest: { cid: string; blocks: unknown[] };
+  signer_public_key: string;
+  signature: string;
+}
+
+interface CollectionImportReport {
+  added_works: number;
+  skipped_unknown_cids: number;
+}
+
+interface SyncReport {
+  works_added: number;
+  works_updated: number;
+  works_skipped: number;
+}
+
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready" }
@@ -104,6 +132,134 @@ function App() {
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [annType, setAnnType] = useState("note");
   const [annContent, setAnnContent] = useState("");
+  const [sweepMsg, setSweepMsg] = useState<string | null>(null);
+  const [manifestMsg, setManifestMsg] = useState<string | null>(null);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionName, setCollectionName] = useState("");
+  const [collectionJson, setCollectionJson] = useState("");
+  const [collectionsMsg, setCollectionsMsg] = useState<string | null>(null);
+  const [syncPassphrase, setSyncPassphrase] = useState("");
+  const [syncHex, setSyncHex] = useState("");
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+
+  const loadCollections = useCallback(async () => {
+    try {
+      const list = await invoke<Collection[]>("list_collections");
+      setCollections(list);
+    } catch {
+      setCollections([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCollections();
+  }, [loadCollections]);
+
+  async function runSweep() {
+    setSweepMsg("Verificando objetos…");
+    try {
+      const report = await invoke<SweepReport>("verification_sweep");
+      setSweepMsg(
+        `Sweep: ${report.verified} verificados, ${report.failed} fallidos, ${report.missing} ausentes.`,
+      );
+    } catch (error) {
+      setSweepMsg(`Error en el sweep: ${String(error)}`);
+    }
+  }
+
+  async function createManifest() {
+    if (!selected || !assets[0]) return;
+    setManifestMsg(null);
+    try {
+      const envelope = await invoke<ManifestEnvelope>("create_manifest", {
+        workId: selected.work.id,
+        assetId: assets[0].id,
+      });
+      setManifestMsg(
+        `Manifiesto firmado: ${envelope.manifest.blocks.length} bloque(s), firmante ${envelope.signer_public_key.slice(0, 12)}…`,
+      );
+    } catch (error) {
+      setManifestMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function createCollection() {
+    if (!collectionName.trim()) return;
+    try {
+      await invoke("create_collection", { name: collectionName.trim() });
+      setCollectionName("");
+      await loadCollections();
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function addSelectedToCollection(collectionId: string) {
+    if (!selected) return;
+    try {
+      await invoke("add_to_collection", {
+        collectionId,
+        workId: selected.work.id,
+      });
+      setCollectionsMsg("Obra añadida a la colección.");
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function exportCollection(collectionId: string) {
+    try {
+      const json = await invoke<string>("export_signed_collection", {
+        collectionId,
+      });
+      setCollectionJson(json);
+      setCollectionsMsg("Colección firmada exportada (JSON abajo).");
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function importCollection() {
+    try {
+      const report = await invoke<CollectionImportReport>(
+        "import_signed_collection",
+        { json: collectionJson },
+      );
+      setCollectionsMsg(
+        `Colección importada: ${report.added_works} obra(s) añadidas, ${report.skipped_unknown_cids} CID desconocidos omitidos.`,
+      );
+      await loadCollections();
+    } catch (error) {
+      setCollectionsMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function exportSync() {
+    try {
+      const hex = await invoke<string>("export_sync_hex", {
+        passphrase: syncPassphrase,
+      });
+      setSyncHex(hex);
+      setSyncMsg("Bundle de sincronización cifrado generado (hex abajo).");
+    } catch (error) {
+      setSyncMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function importSync() {
+    try {
+      const report = await invoke<SyncReport>("import_sync_hex", {
+        hex: syncHex,
+        passphrase: syncPassphrase,
+      });
+      setSyncMsg(
+        `Sync importado: ${report.works_added} añadidas, ${report.works_updated} actualizadas, ${report.works_skipped} omitidas.`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setSyncMsg(`Error: ${String(error)}`);
+    }
+  }
 
   const refresh = useCallback(async (q: string) => {
     setLoad({ kind: "loading" });
@@ -427,6 +583,12 @@ function App() {
                 Archivo: {asset.format} · {asset.size_bytes} bytes · CID{" "}
                 {asset.cid.slice(0, 16)}…
               </p>
+              <div className="row">
+                <button type="button" onClick={() => void createManifest()}>
+                  Crear manifiesto firmado
+                </button>
+              </div>
+              {manifestMsg && <p role="status">{manifestMsg}</p>}
               <Reader
                 assetId={asset.id}
                 format={asset.format}
@@ -501,6 +663,98 @@ function App() {
           )}
         </section>
       )}
+      <section aria-label="Verificación">
+        <h2>Verificación de integridad</h2>
+        <button type="button" onClick={() => void runSweep()}>
+          Ejecutar sweep de verificación
+        </button>
+        {sweepMsg && <p role="status">{sweepMsg}</p>}
+      </section>
+
+      <section aria-label="Colecciones">
+        <h2>Colecciones</h2>
+        <div className="row">
+          <label>
+            Nombre
+            <input
+              type="text"
+              value={collectionName}
+              onChange={(e) => setCollectionName(e.currentTarget.value)}
+              placeholder="Nueva colección"
+            />
+          </label>
+          <button type="button" onClick={() => void createCollection()}>
+            Crear colección
+          </button>
+        </div>
+        <ul>
+          {collections.map((collection) => (
+            <li key={collection.id}>
+              {collection.name}{" "}
+              <button
+                type="button"
+                disabled={!selected}
+                onClick={() => void addSelectedToCollection(collection.id)}
+              >
+                Añadir obra seleccionada
+              </button>{" "}
+              <button
+                type="button"
+                onClick={() => void exportCollection(collection.id)}
+              >
+                Exportar firmada
+              </button>
+            </li>
+          ))}
+        </ul>
+        <label>
+          Colección firmada (JSON)
+          <textarea
+            value={collectionJson}
+            onChange={(e) => setCollectionJson(e.currentTarget.value)}
+            rows={5}
+            cols={60}
+          />
+        </label>
+        <div className="row">
+          <button type="button" onClick={() => void importCollection()}>
+            Importar colección firmada
+          </button>
+        </div>
+        {collectionsMsg && <p role="status">{collectionsMsg}</p>}
+      </section>
+
+      <section aria-label="Sincronización privada">
+        <h2>Sincronización privada</h2>
+        <div className="row">
+          <label>
+            Contraseña del bundle
+            <input
+              type="password"
+              value={syncPassphrase}
+              onChange={(e) => setSyncPassphrase(e.currentTarget.value)}
+            />
+          </label>
+          <button type="button" onClick={() => void exportSync()}>
+            Exportar bundle cifrado
+          </button>
+        </div>
+        <label>
+          Bundle (hex)
+          <textarea
+            value={syncHex}
+            onChange={(e) => setSyncHex(e.currentTarget.value)}
+            rows={4}
+            cols={60}
+          />
+        </label>
+        <div className="row">
+          <button type="button" onClick={() => void importSync()}>
+            Importar bundle
+          </button>
+        </div>
+        {syncMsg && <p role="status">{syncMsg}</p>}
+      </section>
     </main>
   );
 }
