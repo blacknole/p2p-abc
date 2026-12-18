@@ -21,6 +21,7 @@ use abc_domain::{
 };
 use abc_library::LibraryService;
 use abc_metadata::{verify_envelope, ManifestEnvelope};
+use abc_preservation::{assess, Decision, PreservationInput};
 use abc_protocol::{
     CatalogRequest, CatalogResponse, TransferRequest, TransferResponse, CATALOG_PROTOCOL,
     TRANSFER_PROTOCOL,
@@ -29,8 +30,8 @@ use abc_storage::{cid_for_bytes, sha256_hex, FileObjectStore, LocalIdentity, Sql
 use futures::StreamExt;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::NetworkBehaviour;
-use libp2p::{Multiaddr, PeerId, StreamProtocol, SwarmBuilder};
-use std::collections::HashMap;
+use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -100,6 +101,17 @@ pub struct NodeConfig {
     pub passphrase: String,
     pub listen_addr: Option<Multiaddr>,
     pub bootstrap: Vec<Multiaddr>,
+    /// Voluntary preservation quota in bytes (`None` = unlimited).
+    /// Local holdings are never evicted to satisfy it in this version.
+    pub preservation_quota_bytes: Option<u64>,
+}
+
+/// Outcome of one preservation pass over the catalog (Milestone 6).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PreservationPassReport {
+    pub considered: usize,
+    pub preserved: Vec<String>,
+    pub skipped_quota: usize,
 }
 
 enum NodeCommand {
@@ -119,6 +131,9 @@ enum NodeCommand {
     },
     CatalogSnapshot {
         reply: oneshot::Sender<Vec<CatalogView>>,
+    },
+    PreservationPass {
+        reply: oneshot::Sender<Result<PreservationPassReport, String>>,
     },
     Shutdown,
 }
@@ -215,6 +230,22 @@ impl NodeHandle {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default()
+    }
+
+    /// Runs one preservation pass: assesses catalog CIDs not held
+    /// locally with the M6 engine and fetches (verified) those it
+    /// decides to preserve, respecting the configured quota.
+    pub async fn preservation_pass(&self) -> Result<PreservationPassReport, String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::PreservationPass { reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(120), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the preservation reply".to_string()),
+            Err(_) => Err("preservation pass timed out".to_string()),
+        }
     }
 
     pub async fn shutdown(&mut self) {
@@ -459,6 +490,14 @@ pub async fn spawn_node(
             oneshot::Sender<Option<ManifestEnvelope>>,
         > = HashMap::new();
         let mut pending_fetches: HashMap<OutboundRequestId, PendingFetch> = HashMap::new();
+        let mut observations: HashMap<Cid, HashSet<PeerId>> = HashMap::new();
+        let mut preservation_queue: VecDeque<ManifestEnvelope> = VecDeque::new();
+        let mut preservation_report = PreservationPassReport::default();
+        let mut preservation_reply: Option<
+            oneshot::Sender<Result<PreservationPassReport, String>>,
+        > = None;
+        let mut preservation_request: Option<OutboundRequestId> = None;
+        let preservation_quota = config.preservation_quota_bytes;
 
         loop {
             tokio::select! {
@@ -496,6 +535,46 @@ pub async fn spawn_node(
                                     pending_fetches.insert(id, PendingFetch { envelope, reply });
                                 }
                                 None => { let _ = reply.send(Err("not connected to any peer".to_string())); }
+                            }
+                        }
+                        NodeCommand::PreservationPass { reply } => {
+                            if preservation_reply.is_some() {
+                                let _ = reply.send(Err("preservation pass already running".to_string()));
+                            } else {
+                                for env in local_envelopes(&node_service, &node_identity) {
+                                    catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
+                                }
+                                let now = abc_library::now_secs();
+                                let used: u64 = node_service.store().list_storage_objects().map(|objects| objects.iter().map(|o| o.size_bytes).sum()).unwrap_or(0);
+                                let remaining = preservation_quota.map(|quota| quota.saturating_sub(used));
+                                let mut fresh_report = PreservationPassReport::default();
+                                let mut queue: VecDeque<ManifestEnvelope> = VecDeque::new();
+                                for (cid, record) in catalog.clone() {
+                                    if now > record.expires_at { continue; }
+                                    if node_service.store().find_asset_by_cid(&cid).ok().flatten().is_some() { continue; }
+                                    fresh_report.considered += 1;
+                                    let peers = observations.get(&cid).map(|set| set.len()).unwrap_or(0);
+                                    let input = PreservationInput {
+                                        cid: cid.clone(),
+                                        verified_copies: 0,
+                                        recent_observations: peers,
+                                        size_bytes: record.envelope.manifest.size_bytes,
+                                        quota_remaining_bytes: remaining,
+                                        community_priority: 5,
+                                        pinned: false,
+                                    };
+                                    let over_quota = remaining.map(|quota| input.size_bytes > quota).unwrap_or(false);
+                                    if assess(&input).decision == Decision::Preserve {
+                                        queue.push_back(record.envelope.clone());
+                                    } else if over_quota {
+                                        fresh_report.skipped_quota += 1;
+                                    }
+                                }
+                                preservation_report = fresh_report;
+                                preservation_queue = queue;
+                                preservation_reply = Some(reply);
+                                kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
+                                finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
                             }
                         }
                         NodeCommand::CatalogSnapshot { reply } => {
@@ -540,8 +619,7 @@ pub async fn spawn_node(
                             match ev {
                                 request_response::Event::Message { peer, message, .. } => match message {
                                     Message::Request { request, channel, .. } => {
-                                        handle_catalog_request(&node_service, &node_identity, &mut catalog, request, channel, swarm.behaviour_mut());
-                                        let _ = peer;
+                                        handle_catalog_request(&node_service, &node_identity, &mut catalog, &mut observations, peer, request, channel, swarm.behaviour_mut());
                                     }
                                     Message::Response { request_id, response } => {
                                         if let Some(reply) = pending_queries.remove(&request_id) {
@@ -550,6 +628,7 @@ pub async fn spawn_node(
                                                 _ => None,
                                             };
                                             if let Some(env) = &found {
+                                                observations.entry(env.manifest.cid.clone()).or_default().insert(peer);
                                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), true));
                                             }
                                             let _ = reply.send(found);
@@ -574,14 +653,33 @@ pub async fn spawn_node(
                                     }
                                     Message::Response { request_id, response } => {
                                         if let Some(pending) = pending_fetches.remove(&request_id) {
+                                            let is_preservation = preservation_request == Some(request_id);
                                             let result = complete_fetch(&node_service, &pending.envelope, &response);
+                                            if is_preservation {
+                                                preservation_request = None;
+                                                if result.is_ok() {
+                                                    preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
+                                                }
+                                            }
                                             let _ = pending.reply.send(result);
+                                            if is_preservation {
+                                                kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
+                                                finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                            }
                                         }
                                     }
                                 },
                                 request_response::Event::OutboundFailure { request_id, .. } => {
                                     if let Some(pending) = pending_fetches.remove(&request_id) {
+                                        let is_preservation = preservation_request == Some(request_id);
+                                        if is_preservation {
+                                            preservation_request = None;
+                                        }
                                         let _ = pending.reply.send(Err("transfer request failed".to_string()));
+                                        if is_preservation {
+                                            kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
+                                            finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -602,10 +700,57 @@ pub async fn spawn_node(
     })
 }
 
+fn kick_preservation_fetch(
+    swarm: &mut Swarm<AbcBehaviour>,
+    observations: &HashMap<Cid, HashSet<PeerId>>,
+    queue: &mut VecDeque<ManifestEnvelope>,
+    pending_fetches: &mut HashMap<OutboundRequestId, PendingFetch>,
+    preservation_request: &mut Option<OutboundRequestId>,
+) {
+    if preservation_request.is_some() {
+        return;
+    }
+    let Some(envelope) = queue.pop_front() else {
+        return;
+    };
+    let peer = observations
+        .get(&envelope.manifest.cid)
+        .and_then(|set| set.iter().next().cloned())
+        .or_else(|| swarm.connected_peers().next().cloned());
+    let Some(peer) = peer else {
+        // Nobody to fetch from: drop the rest of the queue so the pass finishes.
+        queue.clear();
+        return;
+    };
+    let (reply, _receiver) = oneshot::channel();
+    let id = swarm
+        .behaviour_mut()
+        .transfer
+        .send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
+    pending_fetches.insert(id, PendingFetch { envelope, reply });
+    *preservation_request = Some(id);
+}
+
+fn finish_preservation(
+    queue: &mut VecDeque<ManifestEnvelope>,
+    reply: &mut Option<oneshot::Sender<Result<PreservationPassReport, String>>>,
+    report: &mut PreservationPassReport,
+    active_request: Option<OutboundRequestId>,
+) {
+    if active_request.is_none() && queue.is_empty() {
+        if let Some(reply) = reply.take() {
+            let _ = reply.send(Ok(std::mem::take(report)));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // single call site, handler context bundle
 fn handle_catalog_request(
     service: &Service,
     identity: &LocalIdentity,
     catalog: &mut HashMap<Cid, CatalogRecord>,
+    observations: &mut HashMap<Cid, HashSet<PeerId>>,
+    peer: PeerId,
     request: CatalogRequest,
     channel: request_response::ResponseChannel<CatalogResponse>,
     behaviour: &mut AbcBehaviour,
@@ -614,6 +759,10 @@ fn handle_catalog_request(
     let response = match request.kind {
         CatalogRequestKind::Announce { envelope } => {
             if verify_envelope(&envelope) {
+                observations
+                    .entry(envelope.manifest.cid.clone())
+                    .or_default()
+                    .insert(peer);
                 catalog.insert(
                     envelope.manifest.cid.clone(),
                     CatalogRecord::new(envelope, abc_library::now_secs(), true),

@@ -203,7 +203,7 @@ pub fn verify_envelope(envelope: &ManifestEnvelope) -> bool {
     let Ok(payload) = encode_manifest(&envelope.manifest) else {
         return false;
     };
-    verify_signature_hex(&payload, &envelope.signer_public_key, &envelope.signature)
+    verify_hex_signature(&payload, &envelope.signer_public_key, &envelope.signature)
 }
 
 /// Signed community collection (Milestone 7): a named, versioned list of
@@ -248,10 +248,11 @@ pub fn verify_collection_envelope(envelope: &CollectionEnvelope) -> bool {
     let Ok(payload) = encode_collection(&envelope.manifest) else {
         return false;
     };
-    verify_signature_hex(&payload, &envelope.signer_public_key, &envelope.signature)
+    verify_hex_signature(&payload, &envelope.signer_public_key, &envelope.signature)
 }
 
-fn verify_signature_hex(payload: &[u8], public_key_hex: &str, signature_hex: &str) -> bool {
+/// Verifies an Ed25519 signature (hex) over `payload` under a hex public key.
+pub fn verify_hex_signature(payload: &[u8], public_key_hex: &str, signature_hex: &str) -> bool {
     let Ok(public_key) = hex_decode(public_key_hex) else {
         return false;
     };

@@ -56,6 +56,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         passphrase: "test-passphrase-1234".to_string(),
         listen_addr: Some("/ip4/127.0.0.1/tcp/0".parse().unwrap()),
         bootstrap: Vec::new(),
+        preservation_quota_bytes: None,
     }
 }
 
@@ -100,6 +101,57 @@ async fn two_nodes_announce_query_transfer_and_restart() {
     let mut node_b2 = spawn_node(config(dir_b.path())).await.unwrap();
     let recovered = node_b2.find_local_asset(&cid).await.unwrap();
     assert_eq!(recovered.cid, cid);
+    node_b2.shutdown().await;
+    node_a.shutdown().await;
+}
+
+fn config_with_quota(dir: &std::path::Path, quota: Option<u64>) -> NodeConfig {
+    NodeConfig {
+        preservation_quota_bytes: quota,
+        ..config(dir)
+    }
+}
+
+#[tokio::test]
+async fn preservation_pass_fetches_scarce_asset_and_respects_quota() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    // B with zero quota: the pass must consider but not fetch.
+    let mut node_b = spawn_node(config_with_quota(dir_b.path(), Some(0)))
+        .await
+        .unwrap();
+    node_b.dial(addr_a_peer.clone()).await.unwrap();
+    for _ in 0..50 {
+        if node_b.query_catalog(&cid).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let report = node_b.preservation_pass().await.unwrap();
+    assert!(report.preserved.is_empty(), "zero quota must not preserve");
+    assert_eq!(report.skipped_quota, 1);
+    assert!(node_b.find_local_asset(&cid).await.is_none());
+    node_b.shutdown().await;
+
+    // B with room: the same scarce asset is fetched and verified.
+    let mut node_b2 = spawn_node(config(dir_b.path())).await.unwrap();
+    node_b2.dial(addr_a_peer).await.unwrap();
+    for _ in 0..50 {
+        if node_b2.query_catalog(&cid).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let report = node_b2.preservation_pass().await.unwrap();
+    assert_eq!(report.preserved, vec![cid.to_string()]);
+    let local = node_b2.find_local_asset(&cid).await.unwrap();
+    assert_eq!(local.cid, cid);
     node_b2.shutdown().await;
     node_a.shutdown().await;
 }

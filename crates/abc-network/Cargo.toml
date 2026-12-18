@@ -12,6 +12,7 @@ abc-application.workspace = true
 abc-library.workspace = true
 abc-metadata.workspace = true
 abc-protocol.workspace = true
+abc-preservation.workspace = true
 abc-storage.workspace = true
 libp2p.workspace = true
 tokio.workspace = true

@@ -9,7 +9,7 @@
 //! of devices is future work on top of the identity layer.
 
 use crate::{LibraryService, ServiceError, ServiceResult};
-use abc_application::{LibraryStore, ObjectStore, PortError, WorkBundle};
+use abc_application::{LibraryStore, ObjectStore, PortError, Signer, WorkBundle};
 use abc_domain::{Cid, WorkId};
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -52,26 +52,80 @@ fn age_decrypt(passphrase: &str, ciphertext: &[u8]) -> ServiceResult<Vec<u8>> {
     Ok(plaintext)
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Signed sync payload (v2): signature covers the exact payload bytes;
+/// the whole envelope is then age-encrypted by the caller.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SyncEnvelope {
+    version: u32,
+    signer_public_key: String,
+    signature: String,
+    payload_json: String,
+}
+
 impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
-    /// Exports all work bundles as one age-encrypted sync bundle.
-    pub fn export_sync_encrypted(&self, passphrase: &str) -> ServiceResult<Vec<u8>> {
+    /// Exports all work bundles as a signed, age-encrypted sync bundle.
+    pub fn export_sync_encrypted(
+        &self,
+        passphrase: &str,
+        signer: &dyn Signer,
+    ) -> ServiceResult<Vec<u8>> {
         let bundles = self.store.list_works()?;
-        let plaintext = serde_json::to_vec(&bundles)
+        let payload_json = serde_json::to_string(&bundles)
+            .map_err(|e| ServiceError::Port(PortError::storage(e.to_string())))?;
+        let signature = signer.sign(payload_json.as_bytes())?;
+        let envelope = SyncEnvelope {
+            version: 2,
+            signer_public_key: signer.public_key_hex(),
+            signature: hex_encode(&signature),
+            payload_json,
+        };
+        let plaintext = serde_json::to_vec(&envelope)
             .map_err(|e| ServiceError::Port(PortError::storage(e.to_string())))?;
         age_encrypt(passphrase, &plaintext)
     }
 
-    /// Decrypts a sync bundle and merges it: new works are added,
-    /// existing works update fields only when the incoming
-    /// `updated_at` is strictly newer.
+    /// Decrypts a sync bundle, verifies its signature and that the
+    /// signer is in `trusted_pubkeys` (empty list trusts any valid
+    /// signature — callers should pass their paired devices), then
+    /// merges: new works are added, existing works update fields only
+    /// when the incoming `updated_at` is strictly newer.
     pub fn import_sync_encrypted(
         &self,
         ciphertext: &[u8],
         passphrase: &str,
+        trusted_pubkeys: &[String],
     ) -> ServiceResult<SyncReport> {
         let plaintext = age_decrypt(passphrase, ciphertext)?;
-        let bundles: Vec<WorkBundle> = serde_json::from_slice(&plaintext)
+        let envelope: SyncEnvelope = serde_json::from_slice(&plaintext)
             .map_err(|e| ServiceError::Port(PortError::invalid(format!("bad sync bundle: {e}"))))?;
+        if envelope.version != 2 {
+            return Err(ServiceError::Port(PortError::invalid(format!(
+                "unsupported sync bundle version {}",
+                envelope.version
+            ))));
+        }
+        if !abc_metadata::verify_hex_signature(
+            envelope.payload_json.as_bytes(),
+            &envelope.signer_public_key,
+            &envelope.signature,
+        ) {
+            return Err(ServiceError::Port(PortError::invalid(
+                "sync bundle signature verification failed".to_string(),
+            )));
+        }
+        if !trusted_pubkeys.is_empty() && !trusted_pubkeys.contains(&envelope.signer_public_key) {
+            return Err(ServiceError::Port(PortError::invalid(
+                "sync bundle signer is not a paired device".to_string(),
+            )));
+        }
+        let bundles: Vec<WorkBundle> =
+            serde_json::from_str(&envelope.payload_json).map_err(|e| {
+                ServiceError::Port(PortError::invalid(format!("bad sync payload: {e}")))
+            })?;
         let mut report = SyncReport::default();
         for incoming in bundles {
             match self.store.get_work(&incoming.work.id)? {
@@ -199,8 +253,9 @@ pub struct CollectionImportReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use abc_application::Signer as _;
     use abc_domain::WorkType;
-    use abc_storage::{InMemoryLibrary, InMemoryObjectStore};
+    use abc_storage::{InMemoryLibrary, InMemoryObjectStore, LocalIdentity};
 
     fn service_with_work(
         title: &str,
@@ -226,48 +281,60 @@ mod tests {
         service
     }
 
+    fn test_identity() -> LocalIdentity {
+        let dir = tempfile::tempdir().unwrap();
+        LocalIdentity::load_or_create(dir.path().join("id.age"), "test-passphrase").unwrap()
+    }
+
     #[test]
     fn sync_roundtrip_added_updated_skipped() {
+        let identity = test_identity();
+        let trusted = vec![identity.public_key_hex()];
         let source = service_with_work("Original", 100);
-        let bundle = source.export_sync_encrypted("sync-passphrase").unwrap();
+        let bundle = source
+            .export_sync_encrypted("sync-passphrase", &identity)
+            .unwrap();
 
         let target = LibraryService::new(InMemoryLibrary::new(), InMemoryObjectStore::default());
         let report = target
-            .import_sync_encrypted(&bundle, "sync-passphrase")
+            .import_sync_encrypted(&bundle, "sync-passphrase", &trusted)
             .unwrap();
         assert_eq!(report.works_added, 1);
-        let works = target.list_works().unwrap();
-        assert_eq!(works[0].work.title, "Original");
-        let work_id = works[0].work.id;
+        assert_eq!(target.list_works().unwrap()[0].work.title, "Original");
 
-        // Older bundle is skipped; wrong passphrase fails.
-        let stale = service_with_work("Stale title", 50);
-        // Give it the same work id by importing source bundle first is
-        // complex; instead verify skip via re-import of the same bundle.
-        let _ = stale;
         let again = target
-            .import_sync_encrypted(&bundle, "sync-passphrase")
+            .import_sync_encrypted(&bundle, "sync-passphrase", &trusted)
             .unwrap();
         assert_eq!(again.works_skipped, 1);
-        assert!(target.import_sync_encrypted(&bundle, "wrong-pass").is_err());
+        assert!(target
+            .import_sync_encrypted(&bundle, "wrong-pass", &trusted)
+            .is_err());
 
-        // Newer title wins.
-        let mut newer = target.list_works().unwrap();
-        newer[0].work.title = "Newer title".to_string();
-        newer[0].work.updated_at = 200;
-        target.store().update_work(&newer[0].work).unwrap();
-        let newer_bundle = {
-            let source_service =
-                LibraryService::new(InMemoryLibrary::new(), InMemoryObjectStore::default());
-            let plaintext = serde_json::to_vec(&newer).unwrap();
-            age_encrypt("sync-passphrase", &plaintext).unwrap();
-            let _ = source_service;
-            age_encrypt("sync-passphrase", &serde_json::to_vec(&newer).unwrap()).unwrap()
-        };
-        let update_report = target
-            .import_sync_encrypted(&newer_bundle, "sync-passphrase")
+        // A bundle from an untrusted signer is rejected.
+        let stranger = test_identity();
+        let foreign = source
+            .export_sync_encrypted("sync-passphrase", &stranger)
             .unwrap();
-        assert_eq!(update_report.works_skipped, 1); // equal timestamps: not newer
-        let _ = work_id;
+        assert!(target
+            .import_sync_encrypted(&foreign, "sync-passphrase", &trusted)
+            .is_err());
+
+        // Newer updated_at wins over the older copy on a third instance.
+        let mut works = target.list_works().unwrap();
+        works[0].work.title = "Newer title".to_string();
+        works[0].work.updated_at = 200;
+        target.store().update_work(&works[0].work).unwrap();
+        let newer_bundle = target
+            .export_sync_encrypted("sync-passphrase", &identity)
+            .unwrap();
+        let third = LibraryService::new(InMemoryLibrary::new(), InMemoryObjectStore::default());
+        third
+            .import_sync_encrypted(&bundle, "sync-passphrase", &trusted)
+            .unwrap();
+        let update_report = third
+            .import_sync_encrypted(&newer_bundle, "sync-passphrase", &trusted)
+            .unwrap();
+        assert_eq!(update_report.works_updated, 1);
+        assert_eq!(third.list_works().unwrap()[0].work.title, "Newer title");
     }
 }

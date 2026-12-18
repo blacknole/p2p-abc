@@ -55,6 +55,7 @@ dependencies = [
  "abc-domain",
  "abc-library",
  "abc-metadata",
+ "abc-preservation",
  "abc-protocol",
  "abc-storage",
  "ciborium",
@@ -95,6 +96,8 @@ dependencies = [
  "ed25519-dalek",
  "multihash",
  "rusqlite",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
 ]

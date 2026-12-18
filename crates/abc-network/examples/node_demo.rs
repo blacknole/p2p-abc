@@ -104,6 +104,7 @@ async fn main() {
         passphrase,
         listen_addr,
         bootstrap,
+        preservation_quota_bytes: None,
     })
     .await
     .expect("spawn node");

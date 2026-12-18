@@ -124,6 +124,91 @@ impl LocalIdentity {
     }
 }
 
+/// One paired device known to this installation (public keys only —
+/// this registry never holds secrets).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceRecord {
+    pub pubkey_hex: String,
+    pub name: String,
+    pub added_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+/// Persistent paired-device registry (`devices.json` in the data dir).
+pub struct DeviceRegistry {
+    path: std::path::PathBuf,
+    devices: Vec<DeviceRecord>,
+}
+
+impl DeviceRegistry {
+    pub fn load(path: impl AsRef<std::path::Path>) -> PortResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        if !path.exists() {
+            return Ok(Self {
+                path,
+                devices: Vec::new(),
+            });
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| PortError::storage(format!("read devices file: {e}")))?;
+        let devices: Vec<DeviceRecord> = serde_json::from_str(&text)
+            .map_err(|e| PortError::storage(format!("parse devices file: {e}")))?;
+        Ok(Self { path, devices })
+    }
+
+    pub fn save(&self) -> PortResult<()> {
+        let text = serde_json::to_string_pretty(&self.devices)
+            .map_err(|e| PortError::storage(format!("encode devices: {e}")))?;
+        std::fs::write(&self.path, text)
+            .map_err(|e| PortError::storage(format!("write devices file: {e}")))
+    }
+
+    pub fn list(&self) -> &[DeviceRecord] {
+        &self.devices
+    }
+
+    pub fn pair(&mut self, pubkey_hex: &str, name: &str, now: i64) -> PortResult<()> {
+        let key = pubkey_hex.trim().to_lowercase();
+        if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(PortError::invalid(format!(
+                "device public key must be 64 hex chars: {pubkey_hex}"
+            )));
+        }
+        if let Some(existing) = self.devices.iter_mut().find(|d| d.pubkey_hex == key) {
+            existing.name = name.to_string();
+            existing.revoked_at = None;
+        } else {
+            self.devices.push(DeviceRecord {
+                pubkey_hex: key,
+                name: name.to_string(),
+                added_at: now,
+                revoked_at: None,
+            });
+        }
+        self.save()
+    }
+
+    pub fn revoke(&mut self, pubkey_hex: &str, now: i64) -> PortResult<()> {
+        let key = pubkey_hex.trim().to_lowercase();
+        let device = self
+            .devices
+            .iter_mut()
+            .find(|d| d.pubkey_hex == key)
+            .ok_or_else(|| PortError::not_found(format!("device {pubkey_hex}")))?;
+        device.revoked_at = Some(now);
+        self.save()
+    }
+
+    /// Public keys currently trusted for sync imports (not revoked).
+    pub fn trusted_pubkeys(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|device| device.revoked_at.is_none())
+            .map(|device| device.pubkey_hex.clone())
+            .collect()
+    }
+}
+
 impl Signer for LocalIdentity {
     fn sign(&self, bytes: &[u8]) -> PortResult<Vec<u8>> {
         use ed25519_dalek::Signer as _;
@@ -157,10 +242,38 @@ mod tests {
         assert_eq!(loaded.sign(b"manifest-bytes").unwrap(), signature);
 
         assert!(LocalIdentity::load_or_create(&path, "wrong").is_err());
+
         // Plaintext seed never appears in the encrypted file.
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw
             .windows(32)
             .any(|w| w == identity.signing_key.as_bytes()));
+    }
+
+    #[test]
+    fn device_registry_pair_revoke_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        let key_a = "aa".repeat(32);
+        let key_b = "bb".repeat(32);
+        let mut registry = DeviceRegistry::load(&path).unwrap();
+        assert!(registry.trusted_pubkeys().is_empty());
+        registry.pair(&key_a, "portatil", 100).unwrap();
+        registry.pair(&key_b, "nas", 110).unwrap();
+        assert_eq!(registry.trusted_pubkeys().len(), 2);
+
+        registry.revoke(&key_a, 200).unwrap();
+        assert_eq!(registry.trusted_pubkeys(), vec![key_b.clone()]);
+
+        let reloaded = DeviceRegistry::load(&path).unwrap();
+        assert_eq!(reloaded.list().len(), 2);
+        assert_eq!(reloaded.trusted_pubkeys(), vec![key_b]);
+
+        // Re-pairing a revoked device restores trust; bad keys rejected.
+        let mut registry = reloaded;
+        registry.pair(&key_a, "portatil", 300).unwrap();
+        assert_eq!(registry.trusted_pubkeys().len(), 2);
+        assert!(registry.pair("short", "x", 1).is_err());
+        assert!(registry.revoke(&"cc".repeat(32), 1).is_err());
     }
 }

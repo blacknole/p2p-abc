@@ -2,6 +2,7 @@
 //! (encrypted private sync bundle between two library instances).
 
 use abc_application::LibraryStore;
+use abc_application::Signer;
 use abc_domain::*;
 use abc_library::{CreateWorkRequest, ImportRequest, LibraryService, NewAuthor};
 use abc_metadata::verify_collection_envelope;
@@ -96,13 +97,18 @@ fn encrypted_sync_between_instances() {
     import_pdf(&service_a);
     let work_id = service_a.list_works().unwrap()[0].work.id;
 
-    let bundle = service_a.export_sync_encrypted("sync-pass-1234").unwrap();
+    let identity =
+        LocalIdentity::load_or_create(dir_a.path().join("identity.age"), "pw-sync-1234").unwrap();
+    let trusted = vec![identity.public_key_hex()];
+    let bundle = service_a
+        .export_sync_encrypted("sync-pass-1234", &identity)
+        .unwrap();
     // Ciphertext must not leak the plaintext title.
     assert!(!String::from_utf8_lossy(&bundle).contains("Sistemas distribuidos"));
 
     let service_b = service(dir_b.path());
     let report = service_b
-        .import_sync_encrypted(&bundle, "sync-pass-1234")
+        .import_sync_encrypted(&bundle, "sync-pass-1234", &trusted)
         .unwrap();
     assert_eq!(report.works_added, 1);
     let imported = service_b.list_works().unwrap();
@@ -111,8 +117,10 @@ fn encrypted_sync_between_instances() {
 
     // Same bundle again: skipped (not newer). Wrong passphrase: error.
     let again = service_b
-        .import_sync_encrypted(&bundle, "sync-pass-1234")
+        .import_sync_encrypted(&bundle, "sync-pass-1234", &trusted)
         .unwrap();
     assert_eq!(again.works_skipped, 1);
-    assert!(service_b.import_sync_encrypted(&bundle, "wrong").is_err());
+    assert!(service_b
+        .import_sync_encrypted(&bundle, "wrong", &trusted)
+        .is_err());
 }

@@ -37,6 +37,7 @@ abc-domain = { path = "crates/abc-domain" }
 abc-application = { path = "crates/abc-application" }
 abc-metadata = { path = "crates/abc-metadata" }
 abc-protocol = { path = "crates/abc-protocol" }
+abc-preservation = { path = "crates/abc-preservation" }
 abc-storage = { path = "crates/abc-storage" }
 abc-library = { path = "crates/abc-library" }
 
