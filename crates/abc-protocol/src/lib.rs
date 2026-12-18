@@ -72,6 +72,9 @@ fn encode<T: Serialize>(value: &T) -> ProtocolResult<Vec<u8>> {
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(value, &mut bytes)
         .map_err(|e| ProtocolError::Encode(e.to_string()))?;
+    // RFC 8949 §4.2 core deterministic encoding (shared with manifests).
+    let bytes = abc_metadata::canonicalize_cbor(&bytes)
+        .map_err(|e| ProtocolError::Encode(e.to_string()))?;
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(ProtocolError::TooLarge {
             actual: bytes.len(),
@@ -356,6 +359,22 @@ mod tests {
             bad_cid.encode(),
             Err(ProtocolError::InvalidCid(_))
         ));
+    }
+
+    #[test]
+    fn encoding_uses_canonical_map_order() {
+        let cid = Cid::new("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevvtgnuhu3a").unwrap();
+        let encoded = CatalogRequest::query(&cid).encode().unwrap();
+        let value: ciborium::value::Value = ciborium::de::from_reader(encoded.as_slice()).unwrap();
+        let ciborium::value::Value::Map(map) = value else {
+            panic!("request must encode as a map");
+        };
+        let keys: Vec<String> = map
+            .iter()
+            .filter_map(|(key, _)| key.as_text().map(str::to_string))
+            .collect();
+        // "kind" (4 encoded bytes) sorts before "version" (8).
+        assert_eq!(keys, vec!["kind", "version"]);
     }
 
     #[test]

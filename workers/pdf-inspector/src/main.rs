@@ -44,7 +44,16 @@ fn decode_pdf_string(bytes: &[u8]) -> Option<String> {
 }
 
 fn inspect_pdf(data: &[u8]) -> Result<Metadata, String> {
-    let document = lopdf::Document::load_mem(data).map_err(|e| format!("pdf parse failed: {e}"))?;
+    // Belt and braces: a parser panic on hostile input must surface as a
+    // clean inspection failure, never crash the worker parent-side.
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lopdf::Document::load_mem(data)
+    }));
+    let document = match loaded {
+        Ok(Ok(document)) => document,
+        Ok(Err(error)) => return Err(format!("pdf parse failed: {error}")),
+        Err(_) => return Err("pdf parse panicked on malformed input".to_string()),
+    };
     let page_count = document.get_pages().len() as u64;
     let (mut title, mut author) = (None, None);
     if let Ok(info) = document.trailer.get(b"Info") {
@@ -161,5 +170,37 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(inspect(b"not a document").is_err());
+    }
+
+    #[test]
+    fn mutations_never_panic() {
+        // Deterministic pseudo-random mutations of PDF/EPUB-shaped input:
+        // inspection must always return (Ok or Err), never panic or hang.
+        let mut state: u64 = 0x853c49e6748fea9b;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200 {
+            let mut data = b"%PDF-1.4 garbage-bytes-for-mutation".to_vec();
+            for _ in 0..(next() % 8 + 1) {
+                let pos = (next() as usize) % data.len().max(1);
+                data[pos] = next() as u8;
+            }
+            if next() % 3 == 0 && !data.is_empty() {
+                data.truncate((next() as usize) % data.len());
+            }
+            let _ = inspect(&data);
+        }
+        for _ in 0..100 {
+            let mut data = b"PK\x03\x04mutation-bytes".to_vec();
+            for _ in 0..(next() % 6 + 1) {
+                let pos = (next() as usize) % data.len().max(1);
+                data[pos] = next() as u8;
+            }
+            let _ = inspect(&data);
+        }
     }
 }
