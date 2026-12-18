@@ -13,8 +13,8 @@
 #![forbid(unsafe_code)]
 
 use abc_application::{
-    AuthorEntry, LibraryStore, ObjectStore, PortError, SearchFilters, SearchIndex, StoredObject,
-    WorkBundle,
+    AuthorEntry, LibraryStore, ObjectStore, PortError, SearchFilters, SearchIndex, Signer,
+    StoredObject, WorkBundle,
 };
 use abc_domain::{
     normalize_language, Annotation, AnnotationId, AnnotationType, AssetFormat, AssetId, Author,
@@ -151,6 +151,22 @@ impl ImportOutcome {
     pub fn is_duplicate(&self) -> bool {
         matches!(self, Self::Duplicate(_))
     }
+}
+
+/// One object outcome of a verification sweep.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SweepEntry {
+    pub cid: Cid,
+    pub status: VerificationStatus,
+}
+
+/// Result of [`LibraryService::verification_sweep`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SweepReport {
+    pub verified: usize,
+    pub failed: usize,
+    pub missing: usize,
+    pub entries: Vec<SweepEntry>,
 }
 
 /// Identifies a document by magic bytes — never by filename extension.
@@ -739,6 +755,93 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         S: SearchIndex,
     {
         Ok(self.store.rebuild()?)
+    }
+
+    // -- Manifests and verification sweeps (Milestone 3) --------------------
+
+    /// Computes and persists content blocks for an asset if absent, builds
+    /// its manifest and signs it with `signer` (ADR-007).
+    pub fn create_signed_manifest(
+        &self,
+        signer: &dyn Signer,
+        work_id: WorkId,
+        asset_id: AssetId,
+    ) -> ServiceResult<abc_metadata::ManifestEnvelope> {
+        self.get_work(work_id)?;
+        let asset = self.get_asset(asset_id)?;
+        let manifestation = self
+            .store
+            .get_manifestation(&asset.manifestation_id)?
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!("manifestation {}", asset.manifestation_id))
+            })?;
+        if manifestation.work_id != work_id {
+            return Err(ServiceError::Port(PortError::invalid(format!(
+                "asset {asset_id} does not belong to work {work_id}"
+            ))));
+        }
+        let blocks = self.store.content_blocks(&asset.cid)?;
+        let blocks = if blocks.is_empty() {
+            let data = self.objects.read(&asset.cid)?;
+            let computed = abc_metadata::chunk_blocks(&data, &asset.cid);
+            self.store.save_content_blocks(&asset.cid, &computed)?;
+            computed
+        } else {
+            blocks
+        };
+        let manifest = abc_metadata::build_manifest(abc_metadata::BuildManifestRequest {
+            work_id,
+            manifestation_id: asset.manifestation_id,
+            asset_id: asset.id,
+            cid: asset.cid.clone(),
+            format: asset.format,
+            size_bytes: asset.size_bytes,
+            blocks,
+            created_at: now_secs(),
+        });
+        Ok(abc_metadata::sign_manifest(&manifest, signer)?)
+    }
+
+    /// Re-verifies every stored object: full CID check plus per-block
+    /// digests when blocks are recorded. Statuses land in
+    /// `storage_objects.verification_status` (integrity truth, C3);
+    /// missing files become `missing`, mismatches `failed`.
+    pub fn verification_sweep(&self) -> ServiceResult<SweepReport> {
+        let mut report = SweepReport::default();
+        for object in self.store.list_storage_objects()? {
+            let status = if !self.objects.contains(&object.cid)? {
+                VerificationStatus::Missing
+            } else {
+                let blocks = self.store.content_blocks(&object.cid)?;
+                let bytes_ok = self.objects.verify(&object.cid)?;
+                let blocks_ok = if blocks.is_empty() {
+                    true
+                } else {
+                    match self.objects.read(&object.cid) {
+                        Ok(data) => abc_metadata::verify_blocks(&data, &blocks),
+                        Err(_) => false,
+                    }
+                };
+                if bytes_ok && blocks_ok {
+                    VerificationStatus::Verified
+                } else {
+                    VerificationStatus::Failed
+                }
+            };
+            match status {
+                VerificationStatus::Verified => report.verified += 1,
+                VerificationStatus::Failed => report.failed += 1,
+                VerificationStatus::Missing => report.missing += 1,
+                VerificationStatus::Pending => {}
+            }
+            self.store
+                .set_verification(&object.cid, status, now_secs())?;
+            report.entries.push(SweepEntry {
+                cid: object.cid,
+                status,
+            });
+        }
+        Ok(report)
     }
 
     // -- Export (TASK 008) -------------------------------------------------

@@ -24,7 +24,7 @@ sin incentivos financieros, sin nube obligatoria.
 - [~] **v0.2.0** — Milestone 2: lector endurecido (en curso)
   PDF con capa de texto/búsqueda y resaltados por selección; EPUB con
   progreso CFI. Motores provisionales (ADR-013 *Proposed*).
-- [ ] **v0.3.0** — Milestone 3: manifiestos firmados, content blocks, sweeps de verificación
+- [x] **v0.3.0** — Milestone 3: manifiestos firmados, content blocks, sweeps (18/12/2026)
 - [ ] **v0.4.0** — Milestones 4–5: red P2P (libp2p) y catálogo distribuido
 - [ ] **v0.5.0** — Milestones 6–7: motor de preservación y colecciones comunitarias
 - [ ] **v0.6.0** — Milestone 8: sincronización privada cifrada
@@ -39,7 +39,7 @@ sin incentivos financieros, sin nube obligatoria.
 ### Pendientes
 
 - Decidir ADR-013 (motor PDF: pdf.js provisional vs PDFium) y endurecer sandbox del worker (ADR-008)
-- Milestone 3 completo: manifiestos, content blocks, sweeps de verificación
+- Milestone 4: protocolo CBOR + libp2p, transferencia PC↔NAS (requiere ADR-006)
 - CI de escritorio para macOS/Windows (Linux verificado; ADR-0016)
 - Decidir licencia (ADR-011) y pasar el repo a público
   (repo creado: `blacknole/p2p-abc` privado, ramas subidas; topología PC↔NAS por Tailscale verificada)

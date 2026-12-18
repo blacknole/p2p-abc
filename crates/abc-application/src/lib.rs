@@ -9,10 +9,10 @@
 #![forbid(unsafe_code)]
 
 use abc_domain::{
-    Annotation, AnnotationId, AssetId, Author, Cid, Collection, CollectionId, DigitalAsset,
-    DomainError, Identifier, IdentifierType, LibraryItem, Manifestation, ManifestationId,
-    ReadingProgress, ReadingStatus, StorageClass, StorageObject, Tag, TagId, VerificationStatus,
-    Work, WorkId, WorkMerge, WorkMergeId, WorkType,
+    Annotation, AnnotationId, AssetId, Author, Cid, Collection, CollectionId, ContentBlock,
+    DigitalAsset, DomainError, Identifier, IdentifierType, LibraryItem, Manifestation,
+    ManifestationId, ReadingProgress, ReadingStatus, StorageClass, StorageObject, Tag, TagId,
+    VerificationStatus, Work, WorkId, WorkMerge, WorkMergeId, WorkType,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -167,6 +167,9 @@ pub trait LibraryStore: Send + Sync {
         manifestation_id: &ManifestationId,
     ) -> PortResult<Vec<DigitalAsset>>;
     fn get_storage_object(&self, cid: &Cid) -> PortResult<Option<StorageObject>>;
+    fn list_storage_objects(&self) -> PortResult<Vec<StorageObject>>;
+    fn save_content_blocks(&self, cid: &Cid, blocks: &[ContentBlock]) -> PortResult<()>;
+    fn content_blocks(&self, cid: &Cid) -> PortResult<Vec<ContentBlock>>;
     fn set_verification(&self, cid: &Cid, status: VerificationStatus, at: i64) -> PortResult<()>;
     fn add_storage_class(&self, cid: &Cid, class: StorageClass, at: i64) -> PortResult<()>;
     fn storage_classes(&self, cid: &Cid) -> PortResult<Vec<StorageClass>>;
@@ -217,6 +220,14 @@ pub struct SearchFilters {
     pub year_from: Option<i32>,
     pub year_to: Option<i32>,
     pub work_type: Option<WorkType>,
+}
+
+/// Port for signing manifest bytes (implemented by the local identity in
+/// `abc-storage`; key custody stays behind ADR-014).
+pub trait Signer: Send + Sync {
+    fn sign(&self, bytes: &[u8]) -> PortResult<Vec<u8>>;
+    /// Lowercase hex of the 32-byte Ed25519 public key.
+    fn public_key_hex(&self) -> String;
 }
 
 /// Port for full-text catalog search.

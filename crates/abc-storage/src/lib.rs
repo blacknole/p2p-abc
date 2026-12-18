@@ -12,10 +12,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod identity;
 pub mod memory;
 pub mod sqlite;
 pub mod store;
 
+pub use identity::LocalIdentity;
 pub use memory::InMemoryLibrary;
 pub use sqlite::SqliteLibrary;
 pub use store::{cid_for_bytes, sha256_hex, FileObjectStore, InMemoryObjectStore};

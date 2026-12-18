@@ -11,6 +11,7 @@ members = [
     "crates/abc-storage",
     "crates/abc-library",
     "crates/abc-application",
+    "crates/abc-metadata",
     "workers/pdf-inspector",
 ]
 # The Tauri shell is its own package (depends on the crates above by path);
@@ -31,6 +32,7 @@ all = "deny"
 [workspace.dependencies]
 abc-domain = { path = "crates/abc-domain" }
 abc-application = { path = "crates/abc-application" }
+abc-metadata = { path = "crates/abc-metadata" }
 abc-storage = { path = "crates/abc-storage" }
 
 serde = { version = "1.0.230", features = ["derive"] }
@@ -43,5 +45,7 @@ multihash = "0.19.5"
 lopdf = "0.48.0"
 zip = "9.10.0"
 age = "0.13.0"
+ciborium = "0.2.2"
+ed25519-dalek = "3.0.0"
 
 tempfile = "3.27.0"

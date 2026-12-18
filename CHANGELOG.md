@@ -30,6 +30,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are ISO 86
 - **TASK 008 (partial)**: JSON export/re-import, BibTeX, RIS, SQLite backup.
 - Runnable example: `cargo run --example minimal_library -p abc-library`.
 
+### Added (Milestone 3, 2026-12-18)
+
+- Signed manifests (`abc-metadata`: CBOR + Ed25519), 1 MiB content
+  blocks persisted via migration `0004_content_blocks`, local identity
+  with age-encrypted seed, and verification sweeps
+  (verified/failed/missing) in the library service.
+
 ### Added (Milestone 1 completion + reader, 2026-12-18)
 
 - Isolated `pdf-inspector` worker (lopdf/zip): import fills missing

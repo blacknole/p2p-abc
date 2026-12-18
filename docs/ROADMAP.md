@@ -8,7 +8,7 @@ current progress is in `STATUS.md`.
 | 0 | Project Foundation (TASK 001, 001b) | Done (shell CI Linux-only) |
 | 1 | Local Library (TASK 002–008) | Done (006/008 remainders incl. inspector worker, annotation export, encrypted backup) |
 | 2 | Reader hardening | In progress (PDF text layer/search, EPUB, selection highlights done; streaming/fuzz hardening pending) |
-| 3 | Document Identity (manifests, content blocks, verification sweeps) | Not started |
+| 3 | Document Identity (manifests, content blocks, verification sweeps) | Done locally (signed manifests, 1 MiB blocks, sweeps; network exchange is M4) |
 | 4 | P2P Foundation (libp2p, transfers) | Not started |
 | 5 | Distributed Catalog | Not started |
 | 6 | Preservation Engine | Not started |

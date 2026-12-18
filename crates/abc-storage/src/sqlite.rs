@@ -9,10 +9,10 @@ use abc_application::{
 };
 use abc_domain::{
     Annotation, AnnotationId, AnnotationType, AssetFormat, AssetId, Author, Cid, Collection,
-    CollectionId, DigitalAsset, Identifier, IdentifierOwner, IdentifierType, LibraryItem,
-    Manifestation, ManifestationId, ProcessingStatus, ReadingProgress, ReadingStatus, RightsStatus,
-    StorageClass, StorageObject, Tag, TagId, VerificationStatus, VerifiedStatus, Visibility, Work,
-    WorkId, WorkMerge, WorkMergeId, WorkType,
+    CollectionId, ContentBlock, DigitalAsset, Identifier, IdentifierOwner, IdentifierType,
+    LibraryItem, Manifestation, ManifestationId, ProcessingStatus, ReadingProgress, ReadingStatus,
+    RightsStatus, StorageClass, StorageObject, Tag, TagId, VerificationStatus, VerifiedStatus,
+    Visibility, Work, WorkId, WorkMerge, WorkMergeId, WorkType,
 };
 use rusqlite::{params, Connection, Row};
 use std::path::Path;
@@ -35,6 +35,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         3,
         "search_fts",
         include_str!("../../../database/migrations/0003_search_fts.sql"),
+    ),
+    (
+        4,
+        "content_blocks",
+        include_str!("../../../database/migrations/0004_content_blocks.sql"),
     ),
 ];
 
@@ -400,6 +405,16 @@ fn row_storage_object(row: &Row<'_>) -> PortResult<StorageObject> {
         verification_status: parse_verification(&col::<String>(row, 3)?)?,
         last_verified_at: col(row, 4)?,
         created_at: col(row, 5)?,
+    })
+}
+
+fn row_content_block(row: &Row<'_>) -> PortResult<ContentBlock> {
+    Ok(ContentBlock {
+        asset_cid: Cid::new(col::<String>(row, 0)?).map_err(PortError::from)?,
+        index: col::<i64>(row, 1)? as u32,
+        block_hash: col(row, 2)?,
+        offset: col::<i64>(row, 3)? as u64,
+        length: col::<i64>(row, 4)? as u64,
     })
 }
 
@@ -1043,6 +1058,62 @@ impl LibraryStore for SqliteLibrary {
         )?
         .into_iter()
         .next())
+    }
+
+    fn list_storage_objects(&self) -> PortResult<Vec<StorageObject>> {
+        let conn = lock(&self.conn)?;
+        query_all(
+            &conn,
+            "SELECT cid, file_path, size_bytes, verification_status, last_verified_at, created_at
+             FROM storage_objects ORDER BY cid",
+            [],
+            row_storage_object,
+        )
+    }
+
+    fn save_content_blocks(&self, cid: &Cid, blocks: &[ContentBlock]) -> PortResult<()> {
+        for block in blocks {
+            block.validate()?;
+            if &block.asset_cid != cid {
+                return Err(PortError::invalid(format!(
+                    "block belongs to {} not {cid}",
+                    block.asset_cid
+                )));
+            }
+        }
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM content_blocks WHERE asset_cid = ?1",
+            [cid.to_string()],
+        )
+        .map_err(db_err)?;
+        for block in blocks {
+            tx.execute(
+                "INSERT INTO content_blocks (asset_cid, block_index, block_hash, offset_bytes, length_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    cid.to_string(),
+                    block.index as i64,
+                    block.block_hash,
+                    block.offset as i64,
+                    block.length as i64
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
+    }
+
+    fn content_blocks(&self, cid: &Cid) -> PortResult<Vec<ContentBlock>> {
+        let conn = lock(&self.conn)?;
+        query_all(
+            &conn,
+            "SELECT asset_cid, block_index, block_hash, offset_bytes, length_bytes
+             FROM content_blocks WHERE asset_cid = ?1 ORDER BY block_index",
+            [cid.to_string()],
+            row_content_block,
+        )
     }
 
     fn set_verification(&self, cid: &Cid, status: VerificationStatus, at: i64) -> PortResult<()> {

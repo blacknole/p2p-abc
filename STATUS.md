@@ -5,11 +5,11 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestone 1 complete; Milestone 2 (reader) substantially done.**
-TASK 006/008 remainders landed 18/12/2026 (inspector worker, annotation
-export, encrypted backup) and the reader gained EPUB, PDF text
-layer/search and selection highlights. Next milestone: M3 (manifests,
-content blocks, verification sweeps) — not started, by design.
+**Milestones 1–3 done locally; Milestone 2 (reader) substantially done.**
+M3 landed 18/12/2026: signed manifests (Ed25519+CBOR), 1 MiB content
+blocks persisted (migration 0004), verification sweeps. Next milestone:
+M4 P2P foundation (libp2p) — needs ADR-006 privacy + ADR-014 key custody
+decisions first.
 
 ## Completed
 
@@ -90,6 +90,16 @@ content blocks, verification sweeps) — not started, by design.
   (tauri crate 2.13.1, @tauri-apps/api 2.13.0, react 19.3.1, vite 8.4.4,
   typescript 6.0.3, node v24.22.1 — all registry-verified 17/12/2026).
 
+- [x] **Milestone 3 — manifests, blocks, sweeps** (18/12/2026): new
+  `abc-metadata` crate (1 MiB chunking, CBOR manifests, Ed25519
+  sign/verify with tamper tests); migration `0004_content_blocks`;
+  `content_blocks`/`list_storage_objects` ports in both adapters;
+  `LocalIdentity` in abc-storage (seed only age-encrypted at rest);
+  `verification_sweep` service (verified/failed/missing lifecycle
+  tested incl. tamper + deletion). Versions verified 18/12/2026:
+  ed25519-dalek 3.0.0, ciborium 0.2.2 (+ lopdf 0.48.0, zip 9.10.0,
+  age 0.13.0 from the previous block).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -107,6 +117,11 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
   (ADR-008) and document normalization/rebuild are not implemented.
 - Desktop CI verifies Linux only so far; macOS/Windows shell builds are
   unverified (no fake matrix).
+- Manifest CBOR uses struct-field ordering (consistent both sides);
+  strict RFC 8949 §4.2 canonical ordering + CDDL schemas arrive with the
+  Milestone 4 protocol crate. Identity passphrase custody is the interim
+  age-file (ADR-014 pending keychain decision). No shell UI for
+  manifests/sweeps yet (backend only).
 - If registering an imported asset fails after the object was stored, an
   orphan object file may remain in the store (harmless, unreferenced;
   garbage collection belongs to a later milestone).
@@ -135,7 +150,8 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 1. Accept or replace ADR-013 (owner decision); accept ADR-008's
    implemented process-isolation baseline and schedule sandbox hardening.
-2. Milestone 3 when approved: signed manifests, content blocks,
-   verification sweeps (handbook §12.1, §35).
+2. Milestone 4 (when approved): `abc-protocol` (CBOR schemas) +
+   `abc-network` (libp2p) two-node transfer PC↔NAS over Tailscale —
+   needs ADR-006 (DHT privacy) design work first.
 3. Verify macOS/Windows shell builds in CI; stream asset bytes to the
    reader instead of whole-file fetch.
