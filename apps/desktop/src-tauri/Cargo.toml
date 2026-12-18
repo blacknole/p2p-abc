@@ -3,6 +3,7 @@ name = "p2p-abc-desktop"
 version = "0.1.0"
 description = "P2P Academic & Book Commons desktop shell (Tauri 2)"
 edition = "2024"
+license = "AGPL-3.0-only"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

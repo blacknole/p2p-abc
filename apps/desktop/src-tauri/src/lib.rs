@@ -521,8 +521,9 @@ pub fn run() {
                     "WARNING: P2P_ABC_PASSPHRASE not set; using the dev default identity passphrase"
                 );
             }
-            let identity = LocalIdentity::load_or_create(root.join("identity.age"), &passphrase)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            let identity =
+                LocalIdentity::load_or_create_keychain(root.join("identity.age"), &passphrase)
+                    .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let devices = DeviceRegistry::load(root.join("devices.json"))
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let node_cell: Arc<std::sync::Mutex<Option<Arc<NodeHandle>>>> =

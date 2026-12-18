@@ -72,6 +72,37 @@ fn random_seed() -> PortResult<[u8; 32]> {
     }
 }
 
+const KEYRING_SERVICE: &str = "p2p-abc";
+const KEYRING_USER: &str = "identity-seed-v1";
+
+fn keychain_enabled() -> bool {
+    std::env::var("P2P_ABC_KEYCHAIN").map_or(true, |value| value != "off")
+}
+
+fn seed_from_keychain() -> Option<[u8; 32]> {
+    if !keychain_enabled() {
+        return None;
+    }
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
+    let hex = entry.get_password().ok()?;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
+        .collect::<Result<Vec<u8>, _>>()
+        .ok()?;
+    <[u8; 32]>::try_from(bytes.as_slice()).ok()
+}
+
+fn store_seed_keychain(seed: &[u8; 32]) -> bool {
+    if !keychain_enabled() {
+        return false;
+    }
+    let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .and_then(|entry| entry.set_password(&hex))
+        .is_ok()
+}
+
 impl LocalIdentity {
     /// Loads the age-encrypted seed at `path`, or generates and stores a
     /// fresh identity there under `passphrase` (0600 on Unix).
@@ -116,6 +147,24 @@ impl LocalIdentity {
         Ok(Self {
             signing_key: SigningKey::from_bytes(&seed),
         })
+    }
+
+    /// ADR-014 custody: OS keychain first (GNOME Keyring / macOS
+    /// Keychain / Windows Credential Manager via the `keyring` crate),
+    /// age-encrypted file as fallback (always written/maintained).
+    /// Set `P2P_ABC_KEYCHAIN=off` to force the file-only path.
+    pub fn load_or_create_keychain(
+        path: impl AsRef<std::path::Path>,
+        passphrase: &str,
+    ) -> PortResult<Self> {
+        if let Some(seed) = seed_from_keychain() {
+            return Ok(Self {
+                signing_key: SigningKey::from_bytes(&seed),
+            });
+        }
+        let identity = Self::load_or_create(path, passphrase)?;
+        let _ = store_seed_keychain(&identity.seed_bytes());
+        Ok(identity)
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {
@@ -253,6 +302,18 @@ mod tests {
         assert!(!raw
             .windows(32)
             .any(|w| w == identity.signing_key.as_bytes()));
+    }
+
+    #[test]
+    fn keychain_fallback_when_disabled() {
+        std::env::set_var("P2P_ABC_KEYCHAIN", "off");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.age");
+        let first = LocalIdentity::load_or_create_keychain(&path, "pw").unwrap();
+        let second = LocalIdentity::load_or_create_keychain(&path, "pw").unwrap();
+        assert_eq!(first.public_key_hex(), second.public_key_hex());
+        assert!(path.exists());
+        std::env::remove_var("P2P_ABC_KEYCHAIN");
     }
 
     #[test]

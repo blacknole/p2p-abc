@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "Infrastructure adapters of P2P ABC: SQLite repositories, migrations and the content-addressed file object store."
 
 [dependencies]
@@ -15,6 +16,7 @@ cid.workspace = true
 multihash.workspace = true
 age.workspace = true
 ed25519-dalek.workspace = true
+keyring = "4.2.0"
 serde.workspace = true
 serde_json.workspace = true
 

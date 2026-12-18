@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "Preservation engine of P2P ABC (Milestone 6): deterministic, explainable risk assessment and task state machine. Announcements and reservations never count as replicas."
 
 [dependencies]

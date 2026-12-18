@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+license.workspace = true
 description = "P2P network layer of P2P ABC (Milestone 4): libp2p node with catalog announcements and verified content transfer over /abc/catalog/1.0.0 and /abc/transfer/1.0.0."
 
 [dependencies]
