@@ -383,6 +383,24 @@ fn register_fetched(
         .store()
         .create_asset(&asset, &object, &[StorageClass::Personal])
         .map_err(|e| e.to_string())?;
+    // Persist the manifest blocks so later verification sweeps can
+    // re-check partial content on this receiver too.
+    let domain_blocks: Vec<abc_domain::ContentBlock> = envelope
+        .manifest
+        .blocks
+        .iter()
+        .map(|block| abc_domain::ContentBlock {
+            asset_cid: envelope.manifest.cid.clone(),
+            index: block.index,
+            block_hash: block.hash.clone(),
+            offset: block.offset,
+            length: block.length,
+        })
+        .collect();
+    service
+        .store()
+        .save_content_blocks(&asset.cid, &domain_blocks)
+        .map_err(|e| e.to_string())?;
     Ok(asset.id)
 }
 

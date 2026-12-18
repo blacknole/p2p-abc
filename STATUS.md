@@ -107,8 +107,11 @@ decisions first.
   and §17 state derivation, verified transfer gating on
   consent+rights). Two-node in-process test: discover → query → fetch →
   verify → store → restart-recover; non-distributable assets refused.
-  Real PC↔NAS transfer over Tailscale via the musl demo binary recorded
-  in `docs/NETWORK.md` once run.
+  Real PC↔NAS transfer over Tailscale **verified 18/12/2026**: musl
+  static demo binary on the NAS seeded a public-domain asset; the PC
+  node connected via `100.98.129.89`, queried, fetched and verified it
+  (receiver persists manifest blocks; nodes stopped after the test).
+  Details in `docs/NETWORK.md`.
 - [x] **Milestone 6 — preservation engine (core)** (18/12/2026): new
   `abc-preservation` crate — deterministic explainable risk assessment
   (verified independent copies only; announcements/reservations never

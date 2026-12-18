@@ -46,6 +46,16 @@ passed SQLite integrity + object-hash verification on the NAS.
 
 For Milestone 4 tests, the NAS Tailscale IP will be used as a **manual
 test bootstrap peer** entered by the tester — a harness choice, never a
-hardcoded production bootstrap address (AGENTS.md §11). The NAS currently
-has python3/sqlite3 but no git/rustc; building the node there (rustup) or
-shipping a PC-built binary is decided at Milestone 4.
+hardcoded production bootstrap address (AGENTS.md §11).
+
+**Real two-machine transfer verified 2026-12-18:** a musl-static
+`node_demo` binary (PC-built, 16 MB) ran on the NAS
+(`/volume1/docker/p2p-abc-test/node_demo`, peer
+`12D3KooWBJiUTMLpLjUbDmh7Ln54cZ5TofZ9JKUfahcx3CR5WqmK`, listening on
+`0.0.0.0:4001`) from different networks; the PC node connected via
+`100.98.129.89`, queried the catalog, fetched CID
+`bafkreihk333…` and verified CID+blocks before storage (receiver DB:
+work `(recibido) …`, consent 0, object `verified`, 1 content block).
+Both nodes were stopped after the test; NAS data remains under
+`/volume1/docker/p2p-abc-test/node-nas`. The NAS has no git/rustc;
+the static-binary route avoids needing them there.

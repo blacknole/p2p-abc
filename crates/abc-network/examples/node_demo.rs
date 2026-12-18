@@ -35,6 +35,7 @@ fn arg_values(args: &[String], name: &str) -> Vec<String> {
 }
 
 fn seed_demo(dir: &std::path::Path) -> Cid {
+    std::fs::create_dir_all(dir).expect("create demo data dir");
     let service = LibraryService::new(
         SqliteLibrary::open(dir.join("library.sqlite")).unwrap(),
         FileObjectStore::new(dir.join("objects-store")).unwrap(),
