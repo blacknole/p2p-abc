@@ -80,3 +80,14 @@ intentionally **not** announced/provided: coordination between
 preservation nodes happens through catalog observations of
 distributable assets and DHT provider discovery, never by advertising
 copies the transfer handler would refuse to serve.
+
+**Post-PR#7 real PC↔NAS re-verification 2026-12-18** (release musl
+`node_demo2` on NAS `/volume1/docker/p2p-abc-test/`, fresh data dirs,
+Tailscale/DERP): (1) catalog query + verified fetch from NAS
+(consent 0); (2) DHT lookup from a fresh PC node bootstrapping only
+the NAS returned exactly the NAS peer as provider of the demo CID;
+(3) **live auto-sync**: with mutual `devices.json` pairing (seed keys
+derived from the Ed25519 peer ids) and `P2P_ABC_AUTO_SYNC` on both
+sides, the fresh PC received the demo work metadata on connect —
+title present, 0 assets (metadata-only, no fetch). NAS node stopped
+afterwards; data remains in `node-nas-verify/`.

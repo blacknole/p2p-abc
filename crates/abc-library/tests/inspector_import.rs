@@ -8,21 +8,28 @@ use abc_storage::{FileObjectStore, SqliteLibrary};
 use std::path::PathBuf;
 
 fn ensure_inspector_built() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new(env!("CARGO"))
-        .current_dir(&root)
-        .args(["build", "-p", "pdf-inspector"])
-        .status()
-        .expect("spawn cargo build for pdf-inspector");
-    assert!(status.success(), "pdf-inspector must build for this test");
-    #[cfg(windows)]
-    let exe_name = "pdf-inspector.exe";
-    #[cfg(not(windows))]
-    let exe_name = "pdf-inspector";
-    let bin = root.join("target/debug").join(exe_name);
-    assert!(bin.is_file(), "worker binary missing at {bin:?}");
-    std::env::set_var("PDF_INSPECTOR_PATH", &bin);
-    bin
+    // Build once per test process (see normalize_pdf.rs): parallel
+    // tests must not relink the worker binary under each other.
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let status = std::process::Command::new(env!("CARGO"))
+                .current_dir(&root)
+                .args(["build", "-p", "pdf-inspector"])
+                .status()
+                .expect("spawn cargo build for pdf-inspector");
+            assert!(status.success(), "pdf-inspector must build for this test");
+            #[cfg(windows)]
+            let exe_name = "pdf-inspector.exe";
+            #[cfg(not(windows))]
+            let exe_name = "pdf-inspector";
+            let bin = root.join("target/debug").join(exe_name);
+            assert!(bin.is_file(), "worker binary missing at {bin:?}");
+            std::env::set_var("PDF_INSPECTOR_PATH", &bin);
+            bin
+        })
+        .clone()
 }
 
 fn make_pdf_with_metadata() -> Vec<u8> {

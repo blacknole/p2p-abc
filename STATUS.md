@@ -5,7 +5,7 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 
 ## Current task
 
-**Milestones 1–8 cores done and merged to `main` (PRs #1–#6);
+**Milestones 1–8 cores done and merged to `main` (PRs #1–#7);
 Milestone 2 (reader) remainder done.** All owner decisions are
 recorded (AGPL-3.0, pdf.js, keychain custody, restricted Kad,
 signer-key diversity). Remaining: M9 mobile (deferred).
@@ -178,6 +178,15 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   idempotent via `original_hash` dedupe. Shell button “Normalizar
   PDF”. Worker + service tests included.
 
+- [x] **ADR-008 baseline hardening v2** (18/12/2026, local stacked
+  branch): worker spawn now uses an empty environment (except
+  `SYSTEMROOT` on Windows), temp-dir CWD, concurrently drained stdout
+  with per-mode output caps (fixes a >64 KiB pipe-buffer deadlock in
+  normalize — regression-tested with a ~190 KiB incompressible PDF);
+  the worker enforces its own 128 MiB input/output ceilings.
+  Syscall-level sandboxing (seccomp/landlock/AppContainer) remains
+  future ADR scope (needs `unsafe`-forbidden mechanisms by design).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -214,9 +223,10 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo).
   The GitHub repository was made **public by explicit owner order
   18/12/2026** (resolving $0 Actions budgets that blocked CI on the
-  private repo; public standard runners are free). `main` will
-  contain everything through PR #7 (autosync + Kad multi-node + PDF
-  normalize); `agente/*` branches remain as history.
+  private repo; public standard runners are free). `main` contains
+  everything through PR #7 (autosync + Kad multi-node + PDF normalize;
+  real PC↔NAS re-verification of all three passed 18/12/2026, see
+  `docs/NETWORK.md`); `agente/*` branches remain as history.
 - Two-node test topology verified 17-18/12/2026 (see `docs/NETWORK.md`):
   PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
   (~70 ms via DERP Madrid while on different networks); demo library,
@@ -226,15 +236,13 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Decisions pending
 
-- ADR-008 sandbox hardening schedule (process-isolation baseline is
-  implemented and accepted by owner deferral 18/12/2026; seccomp/
-  landlock/AppContainer are future work).
+- ADR-008 syscall-level sandboxing (process-isolation + limits
+  baseline implemented and accepted by owner deferral 18/12/2026;
+  seccomp/landlock/AppContainer are future work).
 - All other ADRs are Accepted: 001–007, 009–016 (008 remains Proposed
   only for the hardening roadmap).
 
 ## Next steps
 
-1. Optional: re-verify the new node code (auto-sync, Identify-fed Kad
-   routing, republication) on the real PC↔NAS topology with a rebuilt
-   musl `node_demo` binary.
-2. M9 mobile when the owner un-defers it.
+1. M9 mobile when the owner un-defers it.
+2. ADR-008 syscall-level sandboxing when scheduled by the owner.

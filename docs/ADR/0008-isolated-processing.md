@@ -31,6 +31,20 @@ lopdf for PDF / zip+OPF scan for EPUB). It reads one document from stdin,
 writes metadata JSON to stdout, has no network code and no filesystem
 access; the parent (`abc-library`) enforces a 10 s timeout, the 100 MiB
 import limit applies before spawning, and any worker failure degrades to
-filename fallback without rejecting the import. Remaining ADR scope:
-per-platform sandbox hardening (seccomp/landlock, macOS profiles,
-Windows AppContainer) and worker-based normalization/rebuild.
+filename fallback without rejecting the import. Worker-based
+normalization/rebuild (`--normalize`) is implemented.
+
+**Baseline hardening v2 (2026-12-18, no `unsafe`, all platforms):** the
+parent spawns the worker with an empty environment (except `SYSTEMROOT`
+on Windows), CWD = OS temp dir, stdin/stdout piped and stdout drained
+concurrently with an output cap (1 MiB inspection / 100 MiB normalize —
+the concurrent drain also fixes a pipe-buffer deadlock for large
+normalized outputs), plus the existing 10 s kill-on-timeout. The worker
+itself enforces a 128 MiB input ceiling and output ceiling,
+independently of the parent. Remaining ADR scope: true syscall-level
+sandboxing per platform (seccomp/landlock on Linux, sandbox profiles on
+macOS, AppContainer/job objects on Windows) and privilege dropping —
+those need platform mechanisms/`unsafe` that the workspace currently
+forbids, so they stay future work under this ADR. The worker still runs
+as the invoking user; process isolation + the limits above are the
+accepted interim baseline (owner deferral, 18/12/2026).
