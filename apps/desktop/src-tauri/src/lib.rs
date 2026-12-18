@@ -488,6 +488,24 @@ async fn dht_lookup(state: tauri::State<'_, AppState>, cid: String) -> Result<Ve
 }
 
 #[tauri::command]
+fn own_public_key(state: tauri::State<'_, AppState>) -> String {
+    state.identity.public_key_hex()
+}
+
+#[tauri::command]
+async fn sync_push(
+    state: tauri::State<'_, AppState>,
+    peer_id: String,
+) -> Result<SyncReport, String> {
+    let handle = wait_node(&state).await?;
+    let peer: abc_network::PeerId = peer_id
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid peer id: {e}"))?;
+    handle.sync_push(peer).await
+}
+
+#[tauri::command]
 async fn preservation_pass(
     state: tauri::State<'_, AppState>,
 ) -> Result<PreservationPassReport, String> {
@@ -557,6 +575,7 @@ pub fn run() {
                 })?),
                 bootstrap,
                 preservation_quota_bytes: quota_mb.map(|mb| mb * 1024 * 1024),
+                sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
             };
             let cell = node_cell.clone();
             tauri::async_runtime::spawn(async move {
@@ -607,7 +626,9 @@ pub fn run() {
             revoke_device,
             node_status,
             preservation_pass,
-            dht_lookup
+            dht_lookup,
+            own_public_key,
+            sync_push
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

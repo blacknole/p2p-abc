@@ -126,15 +126,19 @@ decisions first.
   `CollectionEnvelope` sign/verify in abc-metadata; library export of a
   signed collection (asset CIDs) and verified local import on another
   instance (unknown CIDs skipped+counted, tamper rejected).
-- [x] **Milestone 8 — private sync (v2)** (18/12/2026): signed
+- [x] **Milestone 8 — private sync (v2 + live)** (18/12/2026): signed
   age-encrypted sync bundles (Ed25519 signature over payload; import
   verifies signature + paired-signer trust, last-write-wins by
   `updated_at`; metadata only, bytes via M4 transfer), device registry
-  (pair/revoke/trusted pubkeys persisted in `devices.json`), and the
-  desktop shell now embeds the P2P node (bootstrap/quota via env) with
-  device/preservation UI. Manifest encoding is version 2 (canonical
-  CBOR; v1 envelopes rejected — pre-release skew guard, found via a
-  real stale-binary NAS test).
+  (pair/revoke/trusted pubkeys persisted in `devices.json`), live
+  push protocol `/abc/sync/1.0.0` between paired devices (tested:
+  paired accepted, unpaired refused), and the desktop shell embeds the
+  P2P node (bootstrap/quota/sync passphrase via env) with
+  device/preservation/sync UI. Manifest encoding is version 2
+  (canonical CBOR; v1 envelopes rejected — pre-release skew guard,
+  found via a real stale-binary NAS test). Restricted Kad (ADR-006
+  Accepted) verified cross-machine: DHT lookup found the NAS provider
+  over Tailscale, then fetched the asset.
 
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),

@@ -1,6 +1,6 @@
 # ADR-0002 — Rust as the core language
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §2; AGENTS.md §5, §12
 

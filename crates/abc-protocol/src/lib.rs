@@ -21,6 +21,9 @@ use std::fmt;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const CATALOG_PROTOCOL: &str = "/abc/catalog/1.0.0";
 pub const TRANSFER_PROTOCOL: &str = "/abc/transfer/1.0.0";
+pub const SYNC_PROTOCOL: &str = "/abc/sync/1.0.0";
+/// Cap for encrypted sync bundle payloads (metadata only, no asset bytes).
+pub const MAX_SYNC_BYTES: usize = 10 * 1024 * 1024;
 /// Hard cap for any single frame (asset bytes + overhead).
 pub const MAX_FRAME_BYTES: usize = 110 * 1024 * 1024;
 /// Cap for asset payloads inside transfer responses.
@@ -306,6 +309,106 @@ impl TransferResponse {
     }
 }
 
+// --- Private device sync (Milestone 8) ---
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncRequestKind {
+    PushSync { ciphertext: Vec<u8> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRequest {
+    pub version: u32,
+    pub kind: SyncRequestKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncResponseKind {
+    Ack {
+        works_added: usize,
+        works_updated: usize,
+        works_skipped: usize,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncResponse {
+    pub version: u32,
+    pub kind: SyncResponseKind,
+}
+
+impl SyncRequest {
+    pub fn push_sync(ciphertext: Vec<u8>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: SyncRequestKind::PushSync { ciphertext },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        let SyncRequestKind::PushSync { ciphertext } = &self.kind;
+        if ciphertext.len() > MAX_SYNC_BYTES {
+            return Err(ProtocolError::TooLarge {
+                actual: ciphertext.len(),
+                limit: MAX_SYNC_BYTES,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+impl SyncResponse {
+    pub fn ack(works_added: usize, works_updated: usize, works_skipped: usize) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: SyncResponseKind::Ack {
+                works_added,
+                works_updated,
+                works_skipped,
+            },
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: SyncResponseKind::Error {
+                message: message.into(),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +478,22 @@ mod tests {
             .collect();
         // "kind" (4 encoded bytes) sorts before "version" (8).
         assert_eq!(keys, vec!["kind", "version"]);
+    }
+
+    #[test]
+    fn sync_roundtrip_and_oversize_rejected() {
+        let request = SyncRequest::push_sync(vec![1, 2, 3]);
+        assert_eq!(
+            SyncRequest::decode(&request.encode().unwrap()).unwrap(),
+            request
+        );
+        let ack = SyncResponse::ack(1, 2, 3);
+        assert_eq!(SyncResponse::decode(&ack.encode().unwrap()).unwrap(), ack);
+        let oversized = SyncRequest::push_sync(vec![0u8; MAX_SYNC_BYTES + 1]);
+        assert!(matches!(
+            oversized.validate(),
+            Err(ProtocolError::TooLarge { .. })
+        ));
     }
 
     #[test]

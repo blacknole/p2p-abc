@@ -162,6 +162,8 @@ function App() {
   const [nodeStatus, setNodeStatus] = useState<NodeStatus | null>(null);
   const [preservationMsg, setPreservationMsg] = useState<string | null>(null);
   const [dhtMsg, setDhtMsg] = useState<string | null>(null);
+  const [ownPubkey, setOwnPubkey] = useState("");
+  const [syncPeerId, setSyncPeerId] = useState("");
   const [syncPassphrase, setSyncPassphrase] = useState("");
   const [syncHex, setSyncHex] = useState("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -188,6 +190,13 @@ function App() {
   }, []);
 
   useEffect(() => {
+    void (async () => {
+      try {
+        setOwnPubkey(await invoke<string>("own_public_key"));
+      } catch {
+        setOwnPubkey("");
+      }
+    })();
     void loadDevices();
     void (async () => {
       try {
@@ -340,6 +349,21 @@ function App() {
       });
       setSyncHex(hex);
       setSyncMsg("Bundle de sincronización cifrado generado (hex abajo).");
+    } catch (error) {
+      setSyncMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function pushSync() {
+    if (!syncPeerId.trim()) return;
+    setSyncMsg("Enviando sync al peer…");
+    try {
+      const report = await invoke<SyncReport>("sync_push", {
+        peerId: syncPeerId.trim(),
+      });
+      setSyncMsg(
+        `Sync enviado: ${report.works_added} añadidas, ${report.works_updated} actualizadas, ${report.works_skipped} omitidas.`,
+      );
     } catch (error) {
       setSyncMsg(`Error: ${String(error)}`);
     }
@@ -845,6 +869,12 @@ function App() {
 
       <section aria-label="Dispositivos emparejados">
         <h2>Dispositivos emparejados</h2>
+        {ownPubkey && (
+          <p>
+            Tu clave pública (para emparejar en otro dispositivo):{" "}
+            <code>{ownPubkey}</code>
+          </p>
+        )}
         <div className="row">
           <label>
             Clave pública (hex)
@@ -913,6 +943,20 @@ function App() {
         <div className="row">
           <button type="button" onClick={() => void importSync()}>
             Importar bundle
+          </button>
+        </div>
+        <div className="row">
+          <label>
+            Peer ID del dispositivo emparejado
+            <input
+              type="text"
+              value={syncPeerId}
+              onChange={(e) => setSyncPeerId(e.currentTarget.value)}
+              placeholder="12D3KooW…"
+            />
+          </label>
+          <button type="button" onClick={() => void pushSync()}>
+            Enviar sync en vivo al peer
           </button>
         </div>
         {syncMsg && <p role="status">{syncMsg}</p>}

@@ -1,6 +1,6 @@
 # ADR-0012 — Document rights model
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §12, §27; TASK 002–006
 

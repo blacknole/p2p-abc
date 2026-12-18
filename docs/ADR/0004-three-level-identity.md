@@ -1,6 +1,6 @@
 # ADR-0004 — Three-level document identity
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §7 (F-002), §12; TASK 002
 
