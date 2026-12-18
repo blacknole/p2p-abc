@@ -130,10 +130,7 @@ async fn main() {
         }
         println!("CATALOG entries={} views={snapshot:?}", snapshot.len());
         let _ = std::io::stdout().flush();
-        let report = node
-            .preservation_pass()
-            .await
-            .expect("preservation pass");
+        let report = node.preservation_pass().await.expect("preservation pass");
         println!(
             "PRESERVATION considered={} preserved={:?} skipped_quota={}",
             report.considered, report.preserved, report.skipped_quota
