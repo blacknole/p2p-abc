@@ -1,6 +1,6 @@
 # ADR-0010 — Private synchronisation
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §7 (F-008); Milestone 8
 

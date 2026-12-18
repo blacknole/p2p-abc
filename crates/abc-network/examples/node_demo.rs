@@ -105,6 +105,7 @@ async fn main() {
         listen_addr,
         bootstrap,
         preservation_quota_bytes: None,
+        sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
     })
     .await
     .expect("spawn node");

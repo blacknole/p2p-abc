@@ -1,6 +1,6 @@
 # ADR-0015 — Polymorphic bibliographic identifiers
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook corrections C1, §12; TASK 002, TASK 003
 

@@ -1,6 +1,6 @@
 # ADR-0007 — Manifest protocol
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §7 (F-002, F-007), §24; Milestones 2–3, 7
 

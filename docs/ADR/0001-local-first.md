@@ -1,6 +1,6 @@
 # ADR-0001 — Local-first architecture
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §1–§3, §41; AGENTS.md §4, §20
 

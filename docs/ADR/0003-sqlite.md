@@ -1,6 +1,6 @@
 # ADR-0003 — SQLite (+ FTS5) as the local database
 
-- **Status:** Proposed
+- **Status:** Accepted (implemented; see STATUS.md)
 - **Date:** 2026-12-17
 - **Related:** handbook §2, §11–§12; TASK 003, TASK 005
 

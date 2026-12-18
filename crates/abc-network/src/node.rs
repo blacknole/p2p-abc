@@ -20,11 +20,12 @@ use abc_domain::{
     StorageObject, VerificationStatus, Work, WorkType,
 };
 use abc_library::LibraryService;
+use abc_library::SyncReport;
 use abc_metadata::{verify_envelope, ManifestEnvelope};
 use abc_preservation::{assess, Decision, PreservationInput};
 use abc_protocol::{
-    CatalogRequest, CatalogResponse, TransferRequest, TransferResponse, CATALOG_PROTOCOL,
-    TRANSFER_PROTOCOL,
+    CatalogRequest, CatalogResponse, SyncRequest, SyncResponse, TransferRequest, TransferResponse,
+    CATALOG_PROTOCOL, SYNC_PROTOCOL, TRANSFER_PROTOCOL,
 };
 use abc_storage::{cid_for_bytes, sha256_hex, FileObjectStore, LocalIdentity, SqliteLibrary};
 use futures::StreamExt;
@@ -104,6 +105,9 @@ pub struct NodeConfig {
     /// Voluntary preservation quota in bytes (`None` = unlimited).
     /// Local holdings are never evicted to satisfy it in this version.
     pub preservation_quota_bytes: Option<u64>,
+    /// Shared passphrase for encrypted private sync bundles.
+    /// `None` disables receiving sync pushes (ADR-010).
+    pub sync_passphrase: Option<String>,
 }
 
 /// Outcome of one preservation pass over the catalog (Milestone 6).
@@ -138,6 +142,10 @@ enum NodeCommand {
     DhtLookup {
         cid: Cid,
         reply: oneshot::Sender<Vec<PeerId>>,
+    },
+    SyncPush {
+        peer: PeerId,
+        reply: oneshot::Sender<Result<SyncReport, String>>,
     },
     Shutdown,
 }
@@ -273,6 +281,20 @@ impl NodeHandle {
             .unwrap_or_default()
     }
 
+    /// Pushes a signed+encrypted sync bundle to a paired peer (M8 live sync).
+    pub async fn sync_push(&self, peer: PeerId) -> Result<SyncReport, String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::SyncPush { peer, reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(120), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the sync reply".to_string()),
+            Err(_) => Err("sync push timed out".to_string()),
+        }
+    }
+
     pub async fn shutdown(&mut self) {
         let _ = self.commands.send(NodeCommand::Shutdown).await;
         if let Some(task) = self.task.take() {
@@ -291,6 +313,7 @@ struct AbcBehaviour {
     catalog: request_response::Behaviour<CborCodec<CatalogRequest, CatalogResponse>>,
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
+    sync: request_response::Behaviour<CborCodec<SyncRequest, SyncResponse>>,
 }
 
 impl AbcBehaviour {
@@ -330,6 +353,10 @@ impl AbcBehaviour {
                     StreamProtocol::new(TRANSFER_PROTOCOL),
                     ProtocolSupport::Full,
                 )],
+                request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
+            ),
+            sync: request_response::Behaviour::new(
+                [(StreamProtocol::new(SYNC_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
             ),
         })
@@ -562,6 +589,12 @@ pub async fn spawn_node(
             HashMap::new();
         let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
         let preservation_quota = config.preservation_quota_bytes;
+        let sync_passphrase = config.sync_passphrase.clone();
+        let devices_path = config.data_dir.join("devices.json");
+        let mut pending_syncs: HashMap<
+            OutboundRequestId,
+            oneshot::Sender<Result<SyncReport, String>>,
+        > = HashMap::new();
 
         loop {
             tokio::select! {
@@ -672,6 +705,29 @@ pub async fn spawn_node(
                                 pending_dht.insert(query_id, reply);
                             }
                         }
+                        NodeCommand::SyncPush { peer, reply } => {
+                            match &sync_passphrase {
+                                None => {
+                                    let _ = reply.send(Err(
+                                        "sync passphrase not configured on this device".to_string(),
+                                    ));
+                                }
+                                Some(passphrase) => {
+                                    match node_service.export_sync_encrypted(passphrase, &*node_identity) {
+                                        Ok(ciphertext) => {
+                                            let id = swarm.behaviour_mut().sync.send_request(
+                                                &peer,
+                                                SyncRequest::push_sync(ciphertext),
+                                            );
+                                            pending_syncs.insert(id, reply);
+                                        }
+                                        Err(error) => {
+                                            let _ = reply.send(Err(error.to_string()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         NodeCommand::CatalogSnapshot { reply } => {
                             let now = abc_library::now_secs();
                             let views: Vec<CatalogView> = catalog
@@ -756,6 +812,48 @@ pub async fn spawn_node(
                                         let _ = reply.send(providers);
                                     }
                                 }
+                            }
+                        }
+                        libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Sync(ev)) => {
+                            use request_response::Message;
+                            match ev {
+                                request_response::Event::Message { message, .. } => match message {
+                                    Message::Request { request, channel, .. } => {
+                                        let response = handle_sync_request(
+                                            &node_service,
+                                            &node_identity,
+                                            &devices_path,
+                                            sync_passphrase.as_deref(),
+                                            request,
+                                        );
+                                        let _ = swarm.behaviour_mut().sync.send_response(channel, response);
+                                    }
+                                    Message::Response { request_id, response } => {
+                                        if let Some(reply) = pending_syncs.remove(&request_id) {
+                                            let result = match response.kind {
+                                                abc_protocol::SyncResponseKind::Ack {
+                                                    works_added,
+                                                    works_updated,
+                                                    works_skipped,
+                                                } => Ok(SyncReport {
+                                                    works_added,
+                                                    works_updated,
+                                                    works_skipped,
+                                                }),
+                                                abc_protocol::SyncResponseKind::Error { message } => {
+                                                    Err(format!("sync refused by peer: {message}"))
+                                                }
+                                            };
+                                            let _ = reply.send(result);
+                                        }
+                                    }
+                                },
+                                request_response::Event::OutboundFailure { request_id, .. } => {
+                                    if let Some(reply) = pending_syncs.remove(&request_id) {
+                                        let _ = reply.send(Err("sync request failed".to_string()));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Transfer(ev)) => {
@@ -863,6 +961,34 @@ fn finish_preservation(
         if let Some(reply) = reply.take() {
             let _ = reply.send(Ok(std::mem::take(report)));
         }
+    }
+}
+
+fn handle_sync_request(
+    service: &Service,
+    identity: &LocalIdentity,
+    devices_path: &std::path::Path,
+    passphrase: Option<&str>,
+    request: SyncRequest,
+) -> SyncResponse {
+    use abc_protocol::SyncRequestKind;
+    let Some(passphrase) = passphrase else {
+        return SyncResponse::error("sync not configured on this device");
+    };
+    let ciphertext = match request.kind {
+        SyncRequestKind::PushSync { ciphertext } => ciphertext,
+    };
+    let mut trusted: Vec<String> = abc_storage::DeviceRegistry::load(devices_path)
+        .map(|registry| registry.trusted_pubkeys())
+        .unwrap_or_default();
+    trusted.push(identity.public_key_hex());
+    match service.import_sync_encrypted(&ciphertext, passphrase, &trusted) {
+        Ok(report) => SyncResponse::ack(
+            report.works_added,
+            report.works_updated,
+            report.works_skipped,
+        ),
+        Err(error) => SyncResponse::error(error.to_string()),
     }
 }
 

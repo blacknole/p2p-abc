@@ -3,11 +3,12 @@
 //! asset, verify CID+blocks, store it locally and recover it after a
 //! restart. The same flow runs between two machines in the node demo.
 
+use abc_application::{LibraryStore, Signer};
 use abc_domain::*;
 use abc_library::{CreateWorkRequest, ImportRequest, LibraryService, NewAuthor};
 use abc_metadata::verify_envelope;
 use abc_network::{spawn_node, NodeConfig};
-use abc_storage::{FileObjectStore, SqliteLibrary};
+use abc_storage::{DeviceRegistry, FileObjectStore, LocalIdentity, SqliteLibrary};
 use libp2p::Multiaddr;
 use std::time::Duration;
 
@@ -57,6 +58,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         listen_addr: Some("/ip4/127.0.0.1/tcp/0".parse().unwrap()),
         bootstrap: Vec::new(),
         preservation_quota_bytes: None,
+        sync_passphrase: None,
     }
 }
 
@@ -235,6 +237,68 @@ async fn non_distributable_asset_is_refused() {
     assert!(queried.is_none(), "private asset must not be announced");
     assert!(node_b.find_local_asset(&cid).await.is_none());
 
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_sync_push_between_paired_devices() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let _cid = seed_distributable(dir_a.path());
+    let work_id = {
+        let service = LibraryService::new(
+            SqliteLibrary::open(dir_a.path().join("library.sqlite")).unwrap(),
+            FileObjectStore::new(dir_a.path().join("objects-store")).unwrap(),
+        );
+        service.list_works().unwrap()[0].work.id
+    };
+
+    let sync_pass = Some("sync-pass-1234".to_string());
+    let mut config_a = config(dir_a.path());
+    config_a.sync_passphrase = sync_pass.clone();
+    let mut node_a = spawn_node(config_a).await.unwrap();
+    let pubkey_a =
+        LocalIdentity::load_or_create(dir_a.path().join("identity.age"), "test-passphrase-1234")
+            .unwrap()
+            .public_key_hex();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    // B pairs A before starting; C does not pair anyone.
+    let mut registry = DeviceRegistry::load(dir_b.path().join("devices.json")).unwrap();
+    registry
+        .pair(&pubkey_a, "device-a", abc_library::now_secs())
+        .unwrap();
+    drop(registry);
+
+    let mut config_b = config(dir_b.path());
+    config_b.sync_passphrase = sync_pass.clone();
+    let mut node_b = spawn_node(config_b).await.unwrap();
+    node_b.dial(addr_a_peer.clone()).await.unwrap();
+
+    let mut config_c = config(dir_c.path());
+    config_c.sync_passphrase = sync_pass.clone();
+    let mut node_c = spawn_node(config_c).await.unwrap();
+    node_c.dial(addr_a_peer).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Unpaired C is refused by B's trust policy (via A as sender it is
+    // the reverse: push TO C must fail signature/trust at C).
+    let refused = node_a.sync_push(node_c.peer_id).await;
+    assert!(
+        refused.is_err(),
+        "unpaired device must be refused: {refused:?}"
+    );
+
+    let report = node_a.sync_push(node_b.peer_id).await.unwrap();
+    assert!(report.works_added >= 1, "report: {report:?}");
+    let db_b = SqliteLibrary::open(dir_b.path().join("library.sqlite")).unwrap();
+    let imported = db_b.get_work(&work_id).unwrap().expect("work synced to B");
+    assert_eq!(imported.work.title, "Sistemas distribuidos");
+
+    node_c.shutdown().await;
     node_b.shutdown().await;
     node_a.shutdown().await;
 }
