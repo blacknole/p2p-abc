@@ -106,6 +106,26 @@ select {
   background: rgba(255, 230, 120, 0.55);
 }
 
+/* Drawn PDF highlight rectangles, positioned by page-relative fractions. */
+.highlight-rect {
+  position: absolute;
+  background: rgba(255, 230, 120, 0.45);
+  border-bottom: 1px solid rgba(200, 160, 0, 0.8);
+  pointer-events: none;
+}
+
+.epub-search-results {
+  max-height: 12rem;
+  overflow-y: auto;
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+}
+
+.epub-search-results button {
+  padding: 0.15rem 0.25rem;
+  text-align: left;
+}
+
 .epub-view {
   height: 520px;
   border: 1px solid rgba(128, 128, 128, 0.4);

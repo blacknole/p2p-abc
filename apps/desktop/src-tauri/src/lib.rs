@@ -300,6 +300,7 @@ fn add_annotation(
     annotation_type: String,
     page_number: Option<i64>,
     content: Option<String>,
+    anchor_data: Option<String>,
 ) -> Result<Annotation, String> {
     let annotation_type = match annotation_type.as_str() {
         "highlight" => AnnotationType::Highlight,
@@ -315,6 +316,7 @@ fn add_annotation(
             page_number,
             content,
             None,
+            anchor_data,
         )
         .map_err(err)
 }
@@ -775,6 +777,7 @@ mod tests {
                 AnnotationType::Note,
                 Some(2),
                 Some("repasar el capítulo".to_string()),
+                None,
                 None,
             )
             .unwrap();

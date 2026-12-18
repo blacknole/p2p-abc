@@ -133,7 +133,14 @@ fn minimal_library_flow() {
     let progress = service.get_progress(asset.id).unwrap().unwrap();
     assert_eq!(progress.percent, Some(25.0));
     let bookmark = service
-        .add_annotation(asset.id, AnnotationType::Bookmark, Some(3), None, None)
+        .add_annotation(
+            asset.id,
+            AnnotationType::Bookmark,
+            Some(3),
+            None,
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!(service.list_annotations(asset.id).unwrap().len(), 1);
     service.delete_annotation(bookmark.id).unwrap();
