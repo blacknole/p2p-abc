@@ -39,8 +39,9 @@ fn age_encrypt(passphrase: &str, plaintext: &[u8]) -> ServiceResult<Vec<u8>> {
 fn age_decrypt(passphrase: &str, ciphertext: &[u8]) -> ServiceResult<Vec<u8>> {
     let decryptor = age::Decryptor::new(std::io::Cursor::new(ciphertext.to_vec()))
         .map_err(|e| ServiceError::Port(PortError::storage(format!("age decryptor: {e}"))))?;
-    let identity =
+    let mut identity =
         age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    identity.set_max_work_factor(22); // accept files calibrated on faster machines
     let identities: [&dyn age::Identity; 1] = [&identity];
     let mut reader = decryptor
         .decrypt(identities.into_iter())

@@ -590,8 +590,9 @@ impl SqliteLibrary {
             .map_err(|e| PortError::storage(format!("open encrypted backup: {e}")))?;
         let decryptor = age::Decryptor::new(std::io::BufReader::new(encrypted))
             .map_err(|e| PortError::storage(format!("age decryptor: {e}")))?;
-        let identity =
+        let mut identity =
             age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+        identity.set_max_work_factor(22); // see identity.rs rationale
         let identities: [&dyn age::Identity; 1] = [&identity];
         let mut plain = decryptor
             .decrypt(identities.into_iter())

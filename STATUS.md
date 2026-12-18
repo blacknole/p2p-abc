@@ -149,7 +149,10 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
   and CDDL schemas live in `protocols/`; protocol (catalog/transfer)
   messages still use struct-order encoding pending the same treatment.
   Identity passphrase custody is the interim age-file (ADR-014 pending
-  keychain decision). DHT/Kad discovery deliberately not implemented:
+  keychain decision); decryption accepts scrypt logN up to 22 because
+  age's calibration can otherwise reject our own files encrypted under
+  different machine load (found by the desktop smoke launch, 18/12/2026).
+  DHT/Kad discovery deliberately not implemented:
   ADR-006 privacy design (DHT queries leak interests) must come first;
   manual bootstrap + mDNS cover the verified two-node flows.
 - If registering an imported asset fails after the object was stored, an

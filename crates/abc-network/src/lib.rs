@@ -6,4 +6,4 @@
 pub mod codec;
 pub mod node;
 
-pub use node::{spawn_node, NodeConfig, NodeHandle};
+pub use node::{spawn_node, NodeConfig, NodeHandle, PreservationPassReport};

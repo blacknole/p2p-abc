@@ -83,6 +83,23 @@ interface SyncReport {
   works_skipped: number;
 }
 
+interface DeviceRecord {
+  pubkey_hex: string;
+  name: string;
+  revoked_at: number | null;
+}
+
+interface NodeStatus {
+  peer_id: string;
+  listen_addr: string | null;
+}
+
+interface PreservationPassReport {
+  considered: number;
+  preserved: string[];
+  skipped_quota: number;
+}
+
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready" }
@@ -138,6 +155,12 @@ function App() {
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
   const [collectionsMsg, setCollectionsMsg] = useState<string | null>(null);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [devicePubkey, setDevicePubkey] = useState("");
+  const [deviceName, setDeviceName] = useState("");
+  const [devicesMsg, setDevicesMsg] = useState<string | null>(null);
+  const [nodeStatus, setNodeStatus] = useState<NodeStatus | null>(null);
+  const [preservationMsg, setPreservationMsg] = useState<string | null>(null);
   const [syncPassphrase, setSyncPassphrase] = useState("");
   const [syncHex, setSyncHex] = useState("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -154,6 +177,63 @@ function App() {
   useEffect(() => {
     void loadCollections();
   }, [loadCollections]);
+
+  const loadDevices = useCallback(async () => {
+    try {
+      setDevices(await invoke<DeviceRecord[]>("list_devices"));
+    } catch {
+      setDevices([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDevices();
+    void (async () => {
+      try {
+        setNodeStatus(await invoke<NodeStatus>("node_status"));
+      } catch {
+        setNodeStatus(null);
+      }
+    })();
+  }, [loadDevices]);
+
+  async function pairDevice() {
+    try {
+      await invoke("pair_device", {
+        pubkeyHex: devicePubkey.trim(),
+        name: deviceName.trim() || "sin nombre",
+      });
+      setDevicePubkey("");
+      setDeviceName("");
+      setDevicesMsg("Dispositivo emparejado.");
+      await loadDevices();
+    } catch (error) {
+      setDevicesMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function revokeDevice(pubkeyHex: string) {
+    try {
+      await invoke("revoke_device", { pubkeyHex });
+      setDevicesMsg("Dispositivo revocado.");
+      await loadDevices();
+    } catch (error) {
+      setDevicesMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function runPreservationPass() {
+    setPreservationMsg("Evaluando catálogo…");
+    try {
+      const report = await invoke<PreservationPassReport>("preservation_pass");
+      setPreservationMsg(
+        `Preservación: ${report.considered} considerados, ${report.preserved.length} preservados, ${report.skipped_quota} omitidos por cuota.`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setPreservationMsg(`Error: ${String(error)}`);
+    }
+  }
 
   async function runSweep() {
     setSweepMsg("Verificando objetos…");
@@ -464,6 +544,12 @@ function App() {
     <main className="container">
       <h1>P2P Academic &amp; Book Commons</h1>
       <p className="subtitle">Biblioteca local (offline)</p>
+      <p className="meta" role="status">
+        Nodo P2P:{" "}
+        {nodeStatus
+          ? `${nodeStatus.peer_id.slice(0, 16)}… ${nodeStatus.listen_addr ?? ""}`
+          : "arrancando…"}
+      </p>
 
       <section aria-label="Buscar e importar">
         <div className="row">
@@ -667,8 +753,12 @@ function App() {
         <h2>Verificación de integridad</h2>
         <button type="button" onClick={() => void runSweep()}>
           Ejecutar sweep de verificación
+        </button>{" "}
+        <button type="button" onClick={() => void runPreservationPass()}>
+          Pasada de preservación (red)
         </button>
         {sweepMsg && <p role="status">{sweepMsg}</p>}
+        {preservationMsg && <p role="status">{preservationMsg}</p>}
       </section>
 
       <section aria-label="Colecciones">
@@ -722,6 +812,49 @@ function App() {
           </button>
         </div>
         {collectionsMsg && <p role="status">{collectionsMsg}</p>}
+      </section>
+
+      <section aria-label="Dispositivos emparejados">
+        <h2>Dispositivos emparejados</h2>
+        <div className="row">
+          <label>
+            Clave pública (hex)
+            <input
+              type="text"
+              value={devicePubkey}
+              onChange={(e) => setDevicePubkey(e.currentTarget.value)}
+              placeholder="64 caracteres hex"
+            />
+          </label>
+          <label>
+            Nombre
+            <input
+              type="text"
+              value={deviceName}
+              onChange={(e) => setDeviceName(e.currentTarget.value)}
+            />
+          </label>
+          <button type="button" onClick={() => void pairDevice()}>
+            Emparejar
+          </button>
+        </div>
+        <ul>
+          {devices.map((device) => (
+            <li key={device.pubkey_hex}>
+              {device.name} · {device.pubkey_hex.slice(0, 12)}…{" "}
+              {device.revoked_at ? "(revocado)" : "(activo)"}{" "}
+              {!device.revoked_at && (
+                <button
+                  type="button"
+                  onClick={() => void revokeDevice(device.pubkey_hex)}
+                >
+                  Revocar
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {devicesMsg && <p role="status">{devicesMsg}</p>}
       </section>
 
       <section aria-label="Sincronización privada">

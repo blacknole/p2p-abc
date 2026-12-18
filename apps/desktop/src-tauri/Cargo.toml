@@ -27,6 +27,8 @@ abc-application = { path = "../../../crates/abc-application" }
 abc-domain = { path = "../../../crates/abc-domain" }
 abc-library = { path = "../../../crates/abc-library" }
 abc-metadata = { path = "../../../crates/abc-metadata" }
+abc-network = { path = "../../../crates/abc-network" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }
 abc-storage = { path = "../../../crates/abc-storage" }
 
 [dev-dependencies]

@@ -33,8 +33,13 @@ fn age_encrypt(passphrase: &str, plaintext: &[u8]) -> PortResult<Vec<u8>> {
 fn age_decrypt(passphrase: &str, ciphertext: &[u8]) -> PortResult<Vec<u8>> {
     let decryptor = age::Decryptor::new(std::io::Cursor::new(ciphertext.to_vec()))
         .map_err(|e| PortError::storage(format!("age decryptor: {e}")))?;
-    let identity =
+    let mut identity =
         age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    // Our own identity/backup files may have been encrypted when the
+    // calibration benchmark measured a faster machine (age's default cap
+    // is target+4). Accept up to logN=22 (~few GB / tens of seconds worst
+    // case) — inputs here are the user's own files, explicitly provided.
+    identity.set_max_work_factor(22);
     let identities: [&dyn age::Identity; 1] = [&identity];
     let mut reader = decryptor
         .decrypt(identities.into_iter())

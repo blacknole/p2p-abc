@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use abc_application::Signer;
 use abc_application::{LibraryStore, SearchFilters, WorkBundle};
 use abc_domain::{
     Annotation, AnnotationType, DigitalAsset, LibraryItem, ReadingProgress, ReadingStatus,
@@ -19,7 +20,8 @@ use abc_library::{
     SweepReport, SyncReport,
 };
 use abc_metadata::{CollectionEnvelope, ManifestEnvelope};
-use abc_storage::{FileObjectStore, LocalIdentity, SqliteLibrary};
+use abc_network::{NodeConfig, NodeHandle, PreservationPassReport};
+use abc_storage::{DeviceRecord, DeviceRegistry, FileObjectStore, LocalIdentity, SqliteLibrary};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
@@ -29,6 +31,29 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 pub struct AppState {
     service: Arc<Service>,
     identity: Arc<LocalIdentity>,
+    devices: Arc<std::sync::Mutex<DeviceRegistry>>,
+    /// Embedded P2P node, filled asynchronously shortly after startup.
+    node: Arc<std::sync::Mutex<Option<Arc<NodeHandle>>>>,
+}
+
+fn node_handle(state: &AppState) -> Option<Arc<NodeHandle>> {
+    state.node.lock().ok().and_then(|guard| guard.clone())
+}
+
+async fn wait_node(state: &AppState) -> Result<Arc<NodeHandle>, String> {
+    for _ in 0..50 {
+        if let Some(handle) = node_handle(state) {
+            return Ok(handle);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err("P2P node is still starting".to_string())
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NodeStatus {
+    pub peer_id: String,
+    pub listen_addr: Option<String>,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -381,7 +406,7 @@ fn export_sync_hex(
 ) -> Result<String, String> {
     let ciphertext = state
         .service
-        .export_sync_encrypted(&passphrase)
+        .export_sync_encrypted(&passphrase, &*state.identity)
         .map_err(err)?;
     Ok(hex_encode(&ciphertext))
 }
@@ -393,10 +418,69 @@ fn import_sync_hex(
     passphrase: String,
 ) -> Result<SyncReport, String> {
     let ciphertext = hex_decode(hex.trim()).map_err(|e| e.to_string())?;
+    let mut trusted = state
+        .devices
+        .lock()
+        .map_err(|_| "devices lock poisoned".to_string())?
+        .trusted_pubkeys();
+    trusted.push(state.identity.public_key_hex());
     state
         .service
-        .import_sync_encrypted(&ciphertext, &passphrase)
+        .import_sync_encrypted(&ciphertext, &passphrase, &trusted)
         .map_err(err)
+}
+
+#[tauri::command]
+fn list_devices(state: tauri::State<'_, AppState>) -> Result<Vec<DeviceRecord>, String> {
+    let registry = state
+        .devices
+        .lock()
+        .map_err(|_| "devices lock poisoned".to_string())?;
+    Ok(registry.list().to_vec())
+}
+
+#[tauri::command]
+fn pair_device(
+    state: tauri::State<'_, AppState>,
+    pubkey_hex: String,
+    name: String,
+) -> Result<(), String> {
+    let mut registry = state
+        .devices
+        .lock()
+        .map_err(|_| "devices lock poisoned".to_string())?;
+    registry
+        .pair(&pubkey_hex, &name, abc_library::now_secs())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn revoke_device(state: tauri::State<'_, AppState>, pubkey_hex: String) -> Result<(), String> {
+    let mut registry = state
+        .devices
+        .lock()
+        .map_err(|_| "devices lock poisoned".to_string())?;
+    registry
+        .revoke(&pubkey_hex, abc_library::now_secs())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn node_status(state: tauri::State<'_, AppState>) -> Result<NodeStatus, String> {
+    let handle = wait_node(&state).await?;
+    let listen = handle.local_addr().await.map(|addr| addr.to_string());
+    Ok(NodeStatus {
+        peer_id: handle.peer_id.to_string(),
+        listen_addr: listen,
+    })
+}
+
+#[tauri::command]
+async fn preservation_pass(
+    state: tauri::State<'_, AppState>,
+) -> Result<PreservationPassReport, String> {
+    let handle = wait_node(&state).await?;
+    handle.preservation_pass().await
 }
 
 #[tauri::command]
@@ -439,9 +523,44 @@ pub fn run() {
             }
             let identity = LocalIdentity::load_or_create(root.join("identity.age"), &passphrase)
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            let devices = DeviceRegistry::load(root.join("devices.json"))
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            let node_cell: Arc<std::sync::Mutex<Option<Arc<NodeHandle>>>> =
+                Arc::new(std::sync::Mutex::new(None));
+            let bootstrap: Vec<_> = std::env::var("P2P_ABC_BOOTSTRAP")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|part| !part.trim().is_empty())
+                .filter_map(|part| part.trim().parse().ok())
+                .collect();
+            let quota_mb: Option<u64> = std::env::var("P2P_ABC_PRESERVATION_QUOTA_MB")
+                .ok()
+                .and_then(|value| value.parse().ok());
+            let node_config = NodeConfig {
+                data_dir: root.clone(),
+                passphrase: passphrase.clone(),
+                listen_addr: Some("/ip4/0.0.0.0/tcp/0".parse().map_err(|e| {
+                    Box::<dyn std::error::Error>::from(format!("bad listen addr: {e}"))
+                })?),
+                bootstrap,
+                preservation_quota_bytes: quota_mb.map(|mb| mb * 1024 * 1024),
+            };
+            let cell = node_cell.clone();
+            tauri::async_runtime::spawn(async move {
+                match abc_network::spawn_node(node_config).await {
+                    Ok(handle) => {
+                        if let Ok(mut guard) = cell.lock() {
+                            *guard = Some(Arc::new(handle));
+                        }
+                    }
+                    Err(error) => eprintln!("abc-node: embedded node failed to start: {error}"),
+                }
+            });
             app.manage(AppState {
                 service: Arc::new(LibraryService::new(store, objects)),
                 identity: Arc::new(identity),
+                devices: Arc::new(std::sync::Mutex::new(devices)),
+                node: node_cell,
             });
             Ok(())
         })
@@ -469,7 +588,12 @@ pub fn run() {
             export_signed_collection,
             import_signed_collection,
             export_sync_hex,
-            import_sync_hex
+            import_sync_hex,
+            list_devices,
+            pair_device,
+            revoke_device,
+            node_status,
+            preservation_pass
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
