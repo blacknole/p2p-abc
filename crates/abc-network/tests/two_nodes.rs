@@ -58,6 +58,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         listen_addr: Some("/ip4/127.0.0.1/tcp/0".parse().unwrap()),
         bootstrap: Vec::new(),
         preservation_quota_bytes: None,
+        preservation_interval_secs: None,
         sync_passphrase: None,
     }
 }
@@ -110,6 +111,7 @@ async fn two_nodes_announce_query_transfer_and_restart() {
 fn config_with_quota(dir: &std::path::Path, quota: Option<u64>) -> NodeConfig {
     NodeConfig {
         preservation_quota_bytes: quota,
+        preservation_interval_secs: None,
         ..config(dir)
     }
 }
@@ -187,6 +189,38 @@ async fn dht_lookup_finds_provider_via_bootstrap_only() {
     );
 
     node_c.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn preservation_autopass_fetches_without_manual_command() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    let mut config_b = config(dir_b.path());
+    config_b.preservation_interval_secs = Some(2);
+    let mut node_b = spawn_node(config_b).await.unwrap();
+    node_b.dial(addr_a_peer).await.unwrap();
+
+    let mut found = false;
+    for _ in 0..60 {
+        if node_b.find_local_asset(&cid).await.is_some() {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        found,
+        "autopass should fetch the scarce asset without a manual command"
+    );
+
+    node_b.shutdown().await;
     node_a.shutdown().await;
 }
 
