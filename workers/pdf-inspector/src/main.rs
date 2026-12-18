@@ -120,6 +120,28 @@ fn inspect_epub(data: &[u8]) -> Result<Metadata, String> {
 /// document (canonical xref/trailer). The returned bytes are the
 /// *final stored content* candidate; the caller preserves the
 /// original hash. Panics/errors on hostile input become `Err`.
+/// Hard input ceiling for the worker (defense in depth: the parent
+/// already bounds imports, but the worker must not trust that).
+const MAX_WORKER_INPUT_BYTES: usize = 128 * 1024 * 1024;
+
+/// Reads the whole input, refusing anything over `limit` bytes
+/// (reads at most limit+1 bytes to detect overflow).
+fn read_input_with_limit<R: Read>(reader: R, limit: usize) -> Result<Vec<u8>, String> {
+    let mut limited = reader.take((limit + 1) as u64);
+    let mut data = Vec::new();
+    limited
+        .read_to_end(&mut data)
+        .map_err(|e| format!("cannot read stdin: {e}"))?;
+    if data.len() > limit {
+        return Err(format!("input exceeds worker limit of {limit} bytes"));
+    }
+    Ok(data)
+}
+
+fn read_input<R: Read>(reader: R) -> Result<Vec<u8>, String> {
+    read_input_with_limit(reader, MAX_WORKER_INPUT_BYTES)
+}
+
 fn rebuild_pdf(data: &[u8]) -> Result<Vec<u8>, String> {
     let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut document = lopdf::Document::load_mem(data)?;
@@ -129,6 +151,9 @@ fn rebuild_pdf(data: &[u8]) -> Result<Vec<u8>, String> {
         Ok::<Vec<u8>, lopdf::Error>(out)
     }));
     match rebuilt {
+        Ok(Ok(bytes)) if bytes.len() > MAX_WORKER_INPUT_BYTES => {
+            Err("rebuilt output exceeds worker limit".to_string())
+        }
         Ok(Ok(bytes)) if bytes.starts_with(b"%PDF-") => Ok(bytes),
         Ok(Ok(_)) => Err("rebuilt output lacks PDF magic".to_string()),
         Ok(Err(error)) => Err(format!("pdf rebuild failed: {error}")),
@@ -147,11 +172,13 @@ fn inspect(data: &[u8]) -> Result<Metadata, String> {
 }
 
 fn main() {
-    let mut data = Vec::new();
-    if let Err(error) = io::stdin().read_to_end(&mut data) {
-        eprintln!("pdf-inspector: cannot read stdin: {error}");
-        std::process::exit(2);
-    }
+    let data = match read_input(io::stdin()) {
+        Ok(data) => data,
+        Err(message) => {
+            eprintln!("pdf-inspector: {message}");
+            std::process::exit(2);
+        }
+    };
     // --normalize: stdin PDF → rebuilt PDF on stdout (binary). Any
     // failure exits 2 without writing partial output, so the parent
     // can never store a truncated document.
@@ -209,6 +236,16 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(inspect(b"not a document").is_err());
+    }
+
+    #[test]
+    fn read_input_enforces_limit() {
+        let at_limit = io::Cursor::new(vec![b'a'; 16]);
+        assert_eq!(read_input_with_limit(at_limit, 16).unwrap().len(), 16);
+        let over = io::Cursor::new(vec![b'a'; 17]);
+        assert!(read_input_with_limit(over, 16).is_err());
+        let empty = io::Cursor::new(Vec::new());
+        assert!(read_input_with_limit(empty, 16).unwrap().is_empty());
     }
 
     #[test]

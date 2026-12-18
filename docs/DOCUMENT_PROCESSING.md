@@ -6,8 +6,10 @@ exists: `workers/pdf-inspector` extracts title/author/page-count (PDF via
 lopdf Info dictionary, EPUB via OPF) in a separate process with a parent
 timeout; failures fall back to caller/filename metadata. It also rebuilds
 PDFs (`--normalize`: lopdf parse → compress streams → re-serialize) for
-the explicit `normalize_pdf_asset` service action (below). Full
-per-platform sandboxing remains ADR-008 scope.
+the explicit `normalize_pdf_asset` service action (below). Baseline
+hardening (ADR-008 v2): empty child environment, temp-dir CWD,
+concurrently drained + capped stdout, worker-side input/output
+ceilings. Full per-platform syscall sandboxing remains ADR-008 scope.
 
 ## Pipeline
 

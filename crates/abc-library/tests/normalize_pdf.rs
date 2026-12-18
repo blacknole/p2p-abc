@@ -30,13 +30,16 @@ fn ensure_inspector_built() -> PathBuf {
 /// One-page PDF with a long *uncompressed* content stream, so the
 /// worker's compressing rebuild observably changes the bytes.
 fn make_pdf() -> Vec<u8> {
+    make_pdf_with_content(b"BT /F1 12 Tf (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) Tj ET".repeat(40))
+}
+
+fn make_pdf_with_content(content: Vec<u8>) -> Vec<u8> {
     use lopdf::{Dictionary, Document, Object, Stream};
 
     let mut doc = Document::new();
     doc.version = "1.4".to_string();
     let pages_id = doc.new_object_id();
     let page_id = doc.new_object_id();
-    let content: Vec<u8> = b"BT /F1 12 Tf (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) Tj ET".repeat(40);
     let content_id = doc.add_object(Object::Stream(Stream::new(Dictionary::new(), content)));
 
     let mut pages = Dictionary::new();
@@ -191,4 +194,69 @@ fn normalize_rejects_epub_and_unknown_assets() {
         .unwrap();
     assert!(service.normalize_pdf_asset(outcome.asset().id).is_err());
     assert!(service.normalize_pdf_asset(AssetId::new_v7()).is_err());
+}
+
+#[test]
+fn normalize_large_pdf_beyond_pipe_buffer_succeeds() {
+    // Regression (ADR-008 hardening): the parent must drain worker
+    // stdout concurrently. With ~190 KiB of incompressible content the
+    // normalized output exceeds the 64 KiB pipe buffer, which used to
+    // deadlock the worker against the parent's wait until timeout.
+    ensure_inspector_built();
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+
+    let mut state: u64 = 0x2545F4914F6CDD1D;
+    let mut next_char = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        ALPHABET[(state % ALPHABET.len() as u64) as usize]
+    };
+    let mut content: Vec<u8> = Vec::new();
+    for _ in 0..6000 {
+        content.extend_from_slice(b"BT (");
+        for _ in 0..24 {
+            content.push(next_char());
+        }
+        content.extend_from_slice(b") Tj ET ");
+    }
+    let pdf = make_pdf_with_content(content);
+    assert!(
+        pdf.len() > 128 * 1024,
+        "fixture should exceed pipe buffers: {}",
+        pdf.len()
+    );
+
+    let outcome = service
+        .import_document(ImportRequest {
+            data: pdf,
+            original_filename: "grande.pdf".to_string(),
+            work: CreateWorkRequest {
+                title: "PDF grande".to_string(),
+                subtitle: None,
+                abstract_text: None,
+                publication_year: None,
+                language: None,
+                work_type: WorkType::Book,
+                authors: Vec::new(),
+                identifiers: Vec::new(),
+            },
+            edition: None,
+            publisher: None,
+            publication_date: None,
+            manifestation_language: None,
+            rights_status: RightsStatus::Unknown,
+        })
+        .unwrap();
+
+    let report = service.normalize_pdf_asset(outcome.asset().id).unwrap();
+    assert_eq!(report.page_count, Some(1));
+    assert!(
+        report.size_after > 64 * 1024,
+        "normalized output should exceed the pipe buffer: {}",
+        report.size_after
+    );
+    assert!(service.verify_asset(report.asset_id).unwrap());
 }

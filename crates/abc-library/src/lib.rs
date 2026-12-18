@@ -329,23 +329,51 @@ fn resolve_inspector() -> Option<std::path::PathBuf> {
 }
 
 /// Runs the isolated worker over untrusted bytes with a hard
-/// wall-clock timeout, returning its stdout. Any failure (missing
-/// binary, non-zero exit, timeout) yields `None`. Inspection callers
+/// wall-clock timeout, returning its stdout (capped at
+/// `max_output_bytes`). Any failure (missing binary, non-zero exit,
+/// timeout, oversized output) yields `None`. Inspection callers
 /// treat that as best-effort enrichment (never rejects an import);
 /// normalization callers treat it as a hard error.
-fn run_worker(data: &[u8], args: &[&str]) -> Option<Vec<u8>> {
+///
+/// Hardening (ADR-008 baseline, no `unsafe`): the child gets an
+/// empty environment (except `SYSTEMROOT` on Windows, needed by the
+/// loader), runs with the OS temp dir as CWD (away from the library
+/// and app-data trees; the worker opens no paths), and its stdout is
+/// drained concurrently by a reader thread — without that, worker
+/// output larger than the pipe buffer (64 KiB) would deadlock
+/// against the parent's wait and die by timeout. Stdout/stderr are
+/// pipes/null, never inherited terminal or file handles.
+fn run_worker(data: &[u8], args: &[&str], max_output_bytes: usize) -> Option<Vec<u8>> {
     let binary = resolve_inspector()?;
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .env_clear()
+        .current_dir(std::env::temp_dir());
+    #[cfg(windows)]
+    if let Ok(system_root) = std::env::var("SYSTEMROOT") {
+        command.env("SYSTEMROOT", system_root);
+    }
+    let mut child = command.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
     let owned = data.to_vec();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(&owned);
+    });
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            }
+        }
+        bytes
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     let succeeded = loop {
@@ -355,6 +383,7 @@ fn run_worker(data: &[u8], args: &[&str]) -> Option<Vec<u8>> {
                 if Instant::now() > deadline {
                     let _ = child.kill();
                     let _ = writer.join();
+                    let _ = reader.join();
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -363,24 +392,23 @@ fn run_worker(data: &[u8], args: &[&str]) -> Option<Vec<u8>> {
         }
     };
     let _ = writer.join();
-    if !succeeded {
+    let output = reader.join().ok()?;
+    if !succeeded || output.len() > max_output_bytes {
         return None;
     }
-    let mut stdout = child.stdout.take()?;
-    let mut bytes = Vec::new();
-    stdout.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    Some(output)
 }
 
 fn run_inspector(data: &[u8]) -> Option<InspectedMetadata> {
-    let out = run_worker(data, &[])?;
+    // Metadata JSON is tiny; cap well above any legitimate payload.
+    let out = run_worker(data, &[], 1024 * 1024)?;
     serde_json::from_slice(&out).ok()
 }
 
 /// Runs the worker's `--normalize` mode: rebuilt PDF bytes or `None`
 /// (unparsable input, missing worker, timeout).
 fn run_pdf_normalizer(data: &[u8]) -> Option<Vec<u8>> {
-    let out = run_worker(data, &["--normalize"])?;
+    let out = run_worker(data, &["--normalize"], MAX_IMPORT_BYTES)?;
     (out.starts_with(b"%PDF-")).then_some(out)
 }
 

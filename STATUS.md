@@ -178,6 +178,15 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   idempotent via `original_hash` dedupe. Shell button “Normalizar
   PDF”. Worker + service tests included.
 
+- [x] **ADR-008 baseline hardening v2** (18/12/2026, local stacked
+  branch): worker spawn now uses an empty environment (except
+  `SYSTEMROOT` on Windows), temp-dir CWD, concurrently drained stdout
+  with per-mode output caps (fixes a >64 KiB pipe-buffer deadlock in
+  normalize — regression-tested with a ~190 KiB incompressible PDF);
+  the worker enforces its own 128 MiB input/output ceilings.
+  Syscall-level sandboxing (seccomp/landlock/AppContainer) remains
+  future ADR scope (needs `unsafe`-forbidden mechanisms by design).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -227,13 +236,13 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Decisions pending
 
-- ADR-008 sandbox hardening schedule (process-isolation baseline is
-  implemented and accepted by owner deferral 18/12/2026; seccomp/
-  landlock/AppContainer are future work).
+- ADR-008 syscall-level sandboxing (process-isolation + limits
+  baseline implemented and accepted by owner deferral 18/12/2026;
+  seccomp/landlock/AppContainer are future work).
 - All other ADRs are Accepted: 001–007, 009–016 (008 remains Proposed
   only for the hardening roadmap).
 
 ## Next steps
 
 1. M9 mobile when the owner un-defers it.
-2. ADR-008 sandbox hardening when scheduled by the owner.
+2. ADR-008 syscall-level sandboxing when scheduled by the owner.
