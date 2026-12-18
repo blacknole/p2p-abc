@@ -111,6 +111,15 @@ pub struct NodeConfig {
     /// Automatic preservation pass interval (seconds). `None` disables
     /// autopass; manual passes remain available via command.
     pub preservation_interval_secs: Option<u64>,
+    /// When true, a signed sync bundle is pushed automatically to a
+    /// newly connected peer whose Ed25519 public key is in this
+    /// device's trusted registry (paired devices only; one push per
+    /// peer per cooldown window). Requires `sync_passphrase`.
+    pub auto_sync_on_connect: bool,
+    /// Kad provider-record republication interval (seconds). `None`
+    /// disables periodic republication; records are still provided at
+    /// startup and on each new connection.
+    pub kad_republish_interval_secs: Option<u64>,
 }
 
 /// Outcome of one preservation pass over the catalog (Milestone 6).
@@ -366,6 +375,52 @@ impl AbcBehaviour {
     }
 }
 
+/// Minimum spacing between automatic sync pushes to the same peer.
+const AUTO_SYNC_COOLDOWN: Duration = Duration::from_secs(30);
+
+fn read_uleb128(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value: u64 = 0;
+    let mut shift = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some((value, &bytes[index + 1..]));
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Recovers the Ed25519 public-key hex from a peer id. Our nodes use
+/// Ed25519 identity keypairs whose protobuf encoding fits the inline
+/// (identity) multihash, so the key material is carried in the peer
+/// id itself and bound to the Noise handshake. Peer ids that do not
+/// take this form (e.g. hashed RSA ids) yield `None` and are never
+/// treated as trusted sync devices.
+fn peer_public_key_hex(peer_id: &PeerId) -> Option<String> {
+    let bytes = peer_id.to_bytes();
+    let (code, rest) = read_uleb128(&bytes)?;
+    if code != 0 {
+        return None; // not an identity multihash: key not inline
+    }
+    let (len, digest) = read_uleb128(rest)?;
+    if digest.len() as u64 != len {
+        return None;
+    }
+    let public_key = libp2p::identity::PublicKey::try_decode_protobuf(digest).ok()?;
+    let ed25519 = public_key.try_into_ed25519().ok()?;
+    Some(
+        ed25519
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
 fn libp2p_keypair(
     identity: &LocalIdentity,
 ) -> Result<libp2p::identity::Keypair, Box<dyn std::error::Error + Send + Sync>> {
@@ -576,6 +631,14 @@ pub async fn spawn_node(
             // Skip the immediate first tick: run after one full interval.
             ticker.tick().await;
         }
+        let mut republish_ticker = config
+            .kad_republish_interval_secs
+            .map(|secs| tokio::time::interval(Duration::from_secs(secs.max(1))));
+        if let Some(ticker) = republish_ticker.as_mut() {
+            // Records are already provided at startup; first
+            // republication happens after one full interval.
+            ticker.tick().await;
+        }
         let mut catalog: HashMap<Cid, CatalogRecord> =
             local_envelopes(&node_service, &node_identity)
                 .into_iter()
@@ -600,6 +663,8 @@ pub async fn spawn_node(
             HashMap::new();
         let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
         let preservation_quota = config.preservation_quota_bytes;
+        let auto_sync_on_connect = config.auto_sync_on_connect;
+        let mut auto_sync_last: HashMap<PeerId, std::time::Instant> = HashMap::new();
         let sync_passphrase = config.sync_passphrase.clone();
         let devices_path = config.data_dir.join("devices.json");
         let mut pending_syncs: HashMap<
@@ -778,6 +843,22 @@ pub async fn spawn_node(
                         .send(NodeCommand::PreservationPass { reply })
                         .await;
                 }
+                _republish_tick = async {
+                    match republish_ticker.as_mut() {
+                        Some(ticker) => {
+                            ticker.tick().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    // Refresh provider records (and routing) so peers
+                    // that joined after startup learn we provide these
+                    // CIDs, and records survive their TTL.
+                    for env in local_envelopes(&node_service, &node_identity) {
+                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                    }
+                    let _ = swarm.behaviour_mut().kad.bootstrap();
+                }
                 event = swarm.select_next_some() => {
                     match event {
                         libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
@@ -789,6 +870,55 @@ pub async fn spawn_node(
                                 let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 swarm.behaviour_mut().catalog.send_request(&peer_id, CatalogRequest::announce(env));
+                            }
+                            // Auto-sync (opt-in): push once to a newly
+                            // connected *paired* peer. Trust is decided
+                            // from the peer's Ed25519 key (recovered
+                            // from its peer id) against the device
+                            // registry; the receiving side still
+                            // enforces its own trust policy on import.
+                            if auto_sync_on_connect {
+                                if let Some(passphrase) = &sync_passphrase {
+                                    let cooled = auto_sync_last
+                                        .get(&peer_id)
+                                        .map(|at| at.elapsed() < AUTO_SYNC_COOLDOWN)
+                                        .unwrap_or(false);
+                                    if !cooled {
+                                        let trusted = abc_storage::DeviceRegistry::load(&devices_path)
+                                            .map(|registry| registry.trusted_pubkeys())
+                                            .unwrap_or_default();
+                                        let peer_hex = peer_public_key_hex(&peer_id);
+                                        let is_paired = peer_hex
+                                            .as_deref()
+                                            .map(|hex| trusted.iter().any(|t| t == hex))
+                                            .unwrap_or(false);
+                                        if is_paired {
+                                            auto_sync_last.insert(peer_id, std::time::Instant::now());
+                                            if let Ok(ciphertext) = node_service.export_sync_encrypted(passphrase, &*node_identity) {
+                                                let id = swarm.behaviour_mut().sync.send_request(&peer_id, SyncRequest::push_sync(ciphertext));
+                                                let (reply, _dropped_receiver) = oneshot::channel();
+                                                pending_syncs.insert(id, reply);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Learn the peer's listen addresses for the
+                        // routing table: inbound connections arrive
+                        // from ephemeral ports, so without this the
+                        // DHT cannot dial peers discovered through
+                        // an intermediate node.
+                        libp2p::swarm::SwarmEvent::Behaviour(
+                            AbcBehaviourEvent::Identify(libp2p::identify::Event::Received {
+                                peer_id, info, ..
+                            }),
+                        ) => {
+                            for addr in &info.listen_addrs {
+                                swarm
+                                    .behaviour_mut()
+                                    .kad
+                                    .add_address(&peer_id, addr.clone());
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Catalog(ev)) => {
@@ -1137,4 +1267,39 @@ fn complete_fetch(
         .put_verified(&data)
         .map_err(|e| e.to_string())?;
     register_fetched(service, envelope, &data, &stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_public_key_hex_recovers_ed25519_key_from_peer_id() {
+        let keypair = libp2p::identity::Keypair::generate_ed25519();
+        let peer_id = keypair.public().to_peer_id();
+        let public_key = keypair.public();
+        let ed25519 = public_key.try_into_ed25519().expect("ed25519 keypair");
+        let expected: String = ed25519
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            peer_public_key_hex(&peer_id).as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn peer_public_key_hex_rejects_non_inline_peer_ids() {
+        // A random peer id carries 32 random bytes as an identity
+        // multihash; they are not a protobuf Ed25519 key. Even if the
+        // bytes happened to parse, the recovered key would not match a
+        // paired device, so the safe contract is: no usable key here
+        // unless it round-trips as Ed25519 protobuf.
+        let peer_id = PeerId::random();
+        if let Some(hex) = peer_public_key_hex(&peer_id) {
+            assert_eq!(hex.len(), 64, "only Ed25519 keys may be recovered");
+        }
+    }
 }

@@ -16,8 +16,8 @@ use abc_domain::{
     RightsStatus, WorkId, WorkType,
 };
 use abc_library::{
-    CollectionImportReport, CreateWorkRequest, ImportRequest, LibraryService, ServiceError,
-    SweepReport, SyncReport,
+    CollectionImportReport, CreateWorkRequest, ImportRequest, LibraryService, NormalizationReport,
+    ServiceError, SweepReport, SyncReport,
 };
 use abc_metadata::{CollectionEnvelope, ManifestEnvelope};
 use abc_network::{NodeConfig, NodeHandle, PreservationPassReport};
@@ -427,6 +427,17 @@ fn create_manifest(
 }
 
 #[tauri::command]
+fn normalize_pdf_asset(
+    state: tauri::State<'_, AppState>,
+    asset_id: String,
+) -> Result<NormalizationReport, String> {
+    state
+        .service
+        .normalize_pdf_asset(parse_id(&asset_id, "asset")?)
+        .map_err(err)
+}
+
+#[tauri::command]
 fn verification_sweep(state: tauri::State<'_, AppState>) -> Result<SweepReport, String> {
     state.service.verification_sweep().map_err(err)
 }
@@ -636,6 +647,16 @@ pub fn run() {
                     .ok()
                     .and_then(|v| v.parse().ok()),
                 sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
+                kad_republish_interval_secs: std::env::var("P2P_ABC_KAD_REPUBLISH_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok()),
+                auto_sync_on_connect: matches!(
+                    std::env::var("P2P_ABC_AUTO_SYNC")
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .as_str(),
+                    "1" | "true" | "on"
+                ),
             };
             let cell = node_cell.clone();
             tauri::async_runtime::spawn(async move {
@@ -680,6 +701,7 @@ pub fn run() {
             gc_orphans,
             update_work_authors,
             create_manifest,
+            normalize_pdf_asset,
             verification_sweep,
             export_signed_collection,
             import_signed_collection,

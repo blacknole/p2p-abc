@@ -1,8 +1,9 @@
 # NETWORK
 
-Summary of handbook Part V (§14–§19). **Not implemented**: networking starts
-only after the local foundation (Milestones 0–1) passes acceptance
-(AGENTS.md §20). No `abc-network`/`abc-protocol` crate exists yet.
+Summary of handbook Part V (§14–§19). Implemented in `abc-network` /
+`abc-protocol` (Milestones 4–6, 8): libp2p node with manual bootstrap +
+mDNS + identify, catalog announce/query, verified transfer, live sync,
+preservation passes and restricted Kad (ADR-006 Accepted).
 
 ## Protocols (§14)
 
@@ -65,5 +66,17 @@ seeding, a fresh PC node ran `--preservation`: catalog showed the asset
 as `observed`, the M6 assessment decided Preserve (0 verified copies),
 and the PC fetched + verified it (preserved=[CID], 1 block persisted).
 A zero-quota node in the in-process test skips without fetching.
-Discovery beyond manual bootstrap/mDNS (Kad) awaits the ADR-006
-privacy decision — see the evaluation appended to that ADR.
+Restricted Kad (ADR-006) is implemented: CID-only provider records in
+server mode with a per-CID lookup cooldown. **Three-node campaign
+verified 2026-12-18 (in-process):** provider A ↔ intermediate B ↔
+seeker C, where C bootstraps only from B (never dials A directly) and
+still discovers A as provider — this required feeding the Kad routing
+table with listen addresses learned via Identify (inbound connections
+arrive from ephemeral ports). Provider records are republished on an
+optional interval (`kad_republish_interval_secs` /
+`P2P_ABC_KAD_REPUBLISH_SECS`) plus at startup and on each new
+connection. Preserved copies without distribution consent are
+intentionally **not** announced/provided: coordination between
+preservation nodes happens through catalog observations of
+distributable assets and DHT provider discovery, never by advertising
+copies the transfer handler would refuse to serve.

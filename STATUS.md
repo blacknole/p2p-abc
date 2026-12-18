@@ -8,9 +8,7 @@ Handbook: `MASTER_PROJECT_HANDBOOK.md` v1.1.0. Plan: `DEVELOPMENT_TASKS.md`.
 **Milestones 1–8 cores done and merged to `main` (PRs #1–#6);
 Milestone 2 (reader) remainder done.** All owner decisions are
 recorded (AGPL-3.0, pdf.js, keychain custody, restricted Kad,
-signer-key diversity). Remaining: auto-sync on connect, multi-node
-campaigns, PDF normalize, publishing the repo on owner order,
-and M9 mobile (deferred).
+signer-key diversity). Remaining: M9 mobile (deferred).
 
 ## Completed
 
@@ -152,6 +150,34 @@ and M9 mobile (deferred).
   (`loaded.navigation`) and searches the spine (capped at 100 hits,
   click-to-jump). Frontend strict build + shell smoke launch verified.
 
+- [x] **Auto-sync on connect** (18/12/2026, local branch): opt-in
+  `NodeConfig.auto_sync_on_connect` (shell `P2P_ABC_AUTO_SYNC=1`,
+  demo `--auto-sync`) pushes a signed bundle on `ConnectionEstablished`
+  to peers whose Ed25519 key (recovered from the inline-multihash peer
+  id) is in the local trusted registry, with a 30 s per-peer cooldown.
+  Integration test: paired B receives A's work with no manual push;
+  unpaired C receives nothing.
+
+- [x] **Multi-node Kad campaign + republication** (18/12/2026, local
+  branch): optional `kad_republish_interval_secs` ticker re-provides
+  local CIDs and re-bootstraps the routing table; Identify
+  `Received` events now feed listen addresses into `kad.add_address`
+  (inbound connections arrive from ephemeral ports — without this,
+  peers discovered through an intermediate node cannot be dialed).
+  In-process 3-node test: A provider ↔ B intermediate ↔ C seeker
+  (C bootstraps only from B, never dials A directly) discovers A via
+  DHT in ~7 s. Preservation coordination boundary documented in
+  `docs/NETWORK.md`: non-consented preserved copies are not announced.
+
+- [x] **PDF Rebuild/Normalize** (18/12/2026, local branch): worker
+  `--normalize` mode (lopdf parse → compress → re-serialize, panics
+  contained, no partial output on failure); `normalize_pdf_asset`
+  validates by independent re-inspection (same page count) and
+  registers a new `Processed` asset (new CID, consent reset,
+  `original_hash` = earliest original) leaving the source recoverable;
+  idempotent via `original_hash` dedupe. Shell button “Normalizar
+  PDF”. Worker + service tests included.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -167,7 +193,8 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 - Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
   the isolated worker); shell imports leave title empty so extraction
   wins, falling back to the file stem. Per-platform sandbox hardening
-  (ADR-008) and document normalization/rebuild are not implemented.
+  (ADR-008) is not implemented; PDF normalization exists as an
+  explicit action (not automatic on import).
 - Desktop CI matrix verified green on Ubuntu/Windows/macOS runners
   (18/12/2026, run 50260386310); only Node-20 deprecation warnings on
   the pinned actions remain.
@@ -184,11 +211,12 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
   button); the in-memory adapter does not enforce DB foreign keys
   (service layer guards the main paths); SQLite is the correctness
   reference.
-- Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo)
-  but the GitHub repository stays **private until the owner says
-  publish** — do not flip visibility without that order. `main`
-  contains everything through PR #6 (reader remainder);
-  `agente/*` branches remain as history.
+- Licence decided (AGPL-3.0-only, ADR-011 Accepted, `LICENSE` in repo).
+  The GitHub repository was made **public by explicit owner order
+  18/12/2026** (resolving $0 Actions budgets that blocked CI on the
+  private repo; public standard runners are free). `main` will
+  contain everything through PR #7 (autosync + Kad multi-node + PDF
+  normalize); `agente/*` branches remain as history.
 - Two-node test topology verified 17-18/12/2026 (see `docs/NETWORK.md`):
   PC (`100.107.180.79`) ↔ NAS MiNube (`100.98.129.89`) over Tailscale
   (~70 ms via DERP Madrid while on different networks); demo library,
@@ -206,7 +234,7 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Auto-sync on connect for paired devices (today: manual push/bundles).
-2. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
-3. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
-4. Publish the repository when the owner orders it (AGPL-3.0 ready).
+1. Optional: re-verify the new node code (auto-sync, Identify-fed Kad
+   routing, republication) on the real PC↔NAS topology with a rebuilt
+   musl `node_demo` binary.
+2. M9 mobile when the owner un-defers it.

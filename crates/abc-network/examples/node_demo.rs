@@ -107,6 +107,14 @@ async fn main() {
         preservation_quota_bytes: None,
         preservation_interval_secs: None,
         sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
+        kad_republish_interval_secs: std::env::var("P2P_ABC_KAD_REPUBLISH_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok()),
+        auto_sync_on_connect: args.iter().any(|arg| arg == "--auto-sync")
+            || matches!(
+                std::env::var("P2P_ABC_AUTO_SYNC").as_deref(),
+                Ok("1") | Ok("true") | Ok("on")
+            ),
     })
     .await
     .expect("spawn node");

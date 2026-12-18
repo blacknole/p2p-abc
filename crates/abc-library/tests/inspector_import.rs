@@ -15,7 +15,11 @@ fn ensure_inspector_built() -> PathBuf {
         .status()
         .expect("spawn cargo build for pdf-inspector");
     assert!(status.success(), "pdf-inspector must build for this test");
-    let bin = root.join("target/debug/pdf-inspector");
+    #[cfg(windows)]
+    let exe_name = "pdf-inspector.exe";
+    #[cfg(not(windows))]
+    let exe_name = "pdf-inspector";
+    let bin = root.join("target/debug").join(exe_name);
     assert!(bin.is_file(), "worker binary missing at {bin:?}");
     std::env::set_var("PDF_INSPECTOR_PATH", &bin);
     bin

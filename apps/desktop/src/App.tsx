@@ -62,6 +62,15 @@ interface Collection {
   name: string;
 }
 
+interface NormalizationReport {
+  asset_id: string;
+  source_asset_id: string;
+  normalized_cid: string;
+  size_before: number;
+  size_after: number;
+  page_count: number | null;
+}
+
 interface SweepReport {
   verified: number;
   failed: number;
@@ -161,6 +170,7 @@ function App() {
   const [annContent, setAnnContent] = useState("");
   const [sweepMsg, setSweepMsg] = useState<string | null>(null);
   const [manifestMsg, setManifestMsg] = useState<string | null>(null);
+  const [normalizeMsg, setNormalizeMsg] = useState<string | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
@@ -298,6 +308,25 @@ function App() {
       );
     } catch (error) {
       setManifestMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function normalizePdf() {
+    if (!assets[0]) return;
+    setNormalizeMsg(null);
+    try {
+      const report = await invoke<NormalizationReport>("normalize_pdf_asset", {
+        assetId: assets[0].id,
+      });
+      setNormalizeMsg(
+        report.asset_id === report.source_asset_id
+          ? `El PDF ya estaba normalizado (${report.size_after} bytes).`
+          : `PDF normalizado: ${report.size_before} → ${report.size_after} bytes` +
+              `${report.page_count ? `, ${report.page_count} página(s)` : ""}. ` +
+              `El original se conserva como archivo separado.`,
+      );
+    } catch (error) {
+      setNormalizeMsg(`Error: ${String(error)}`);
     }
   }
 
@@ -783,8 +812,14 @@ function App() {
                 <button type="button" onClick={() => void createManifest()}>
                   Crear manifiesto firmado
                 </button>
+                {asset.format === "pdf" && (
+                  <button type="button" onClick={() => void normalizePdf()}>
+                    Normalizar PDF
+                  </button>
+                )}
               </div>
               {manifestMsg && <p role="status">{manifestMsg}</p>}
+              {normalizeMsg && <p role="status">{normalizeMsg}</p>}
               <Reader
                 assetId={asset.id}
                 format={asset.format}
