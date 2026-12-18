@@ -160,6 +160,17 @@ normalize, publishing the repo on owner order, and M9 mobile
   Integration test: paired B receives A's work with no manual push;
   unpaired C receives nothing.
 
+- [x] **Multi-node Kad campaign + republication** (18/12/2026, local
+  branch): optional `kad_republish_interval_secs` ticker re-provides
+  local CIDs and re-bootstraps the routing table; Identify
+  `Received` events now feed listen addresses into `kad.add_address`
+  (inbound connections arrive from ephemeral ports — without this,
+  peers discovered through an intermediate node cannot be dialed).
+  In-process 3-node test: A provider ↔ B intermediate ↔ C seeker
+  (C bootstraps only from B, never dials A directly) discovers A via
+  DHT in ~7 s. Preservation coordination boundary documented in
+  `docs/NETWORK.md`: non-consented preserved copies are not announced.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
@@ -214,6 +225,5 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Next steps
 
-1. Multi-node Kad campaigns (3+ nodes) and preservation coordination.
-2. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
-3. Publish the repository when the owner orders it (AGPL-3.0 ready).
+1. PDF Rebuild/Normalize in the inspector worker (TASK 006 remainder).
+2. Publish the repository when the owner orders it (AGPL-3.0 ready).

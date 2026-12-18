@@ -61,6 +61,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         preservation_interval_secs: None,
         sync_passphrase: None,
         auto_sync_on_connect: false,
+        kad_republish_interval_secs: None,
     }
 }
 
@@ -409,6 +410,55 @@ async fn auto_sync_on_connect_pushes_to_paired_peer_only() {
     assert!(
         db_c.get_work(&work_id).unwrap().is_none(),
         "unpaired device must not receive auto-sync"
+    );
+
+    node_c.shutdown().await;
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn dht_lookup_finds_provider_via_intermediate_node_three_nodes() {
+    // Campaign topology: A (provider) <-> B (intermediate) <-> C (seeker).
+    // C only bootstraps from B and never dials A directly; the DHT
+    // lookup must still surface A as provider of the CID. A republishes
+    // provider records every 2 s so B (joined after A's startup) holds
+    // a fresh record.
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut config_a = config(dir_a.path());
+    config_a.kad_republish_interval_secs = Some(2);
+    let mut node_a = spawn_node(config_a).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    let mut config_b = config(dir_b.path());
+    config_b.bootstrap = vec![addr_a_peer];
+    let mut node_b = spawn_node(config_b).await.unwrap();
+    let addr_b = node_b.local_addr().await.expect("B listen addr");
+    let addr_b_peer: Multiaddr = format!("{addr_b}/p2p/{}", node_b.peer_id).parse().unwrap();
+
+    let mut config_c = config(dir_c.path());
+    config_c.bootstrap = vec![addr_b_peer];
+    let mut node_c = spawn_node(config_c).await.unwrap();
+
+    // Let routing tables and the first republication settle. Lookups
+    // are rate-limited per CID (10 s cooldown), so poll patiently.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut found = Vec::new();
+    for _ in 0..45 {
+        found = node_c.dht_lookup(&cid).await;
+        if found.contains(&node_a.peer_id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(
+        found.contains(&node_a.peer_id),
+        "C should find provider A via B without dialing A, got {found:?}"
     );
 
     node_c.shutdown().await;

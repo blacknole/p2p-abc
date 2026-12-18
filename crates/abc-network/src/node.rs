@@ -116,6 +116,10 @@ pub struct NodeConfig {
     /// device's trusted registry (paired devices only; one push per
     /// peer per cooldown window). Requires `sync_passphrase`.
     pub auto_sync_on_connect: bool,
+    /// Kad provider-record republication interval (seconds). `None`
+    /// disables periodic republication; records are still provided at
+    /// startup and on each new connection.
+    pub kad_republish_interval_secs: Option<u64>,
 }
 
 /// Outcome of one preservation pass over the catalog (Milestone 6).
@@ -627,6 +631,14 @@ pub async fn spawn_node(
             // Skip the immediate first tick: run after one full interval.
             ticker.tick().await;
         }
+        let mut republish_ticker = config
+            .kad_republish_interval_secs
+            .map(|secs| tokio::time::interval(Duration::from_secs(secs.max(1))));
+        if let Some(ticker) = republish_ticker.as_mut() {
+            // Records are already provided at startup; first
+            // republication happens after one full interval.
+            ticker.tick().await;
+        }
         let mut catalog: HashMap<Cid, CatalogRecord> =
             local_envelopes(&node_service, &node_identity)
                 .into_iter()
@@ -831,6 +843,22 @@ pub async fn spawn_node(
                         .send(NodeCommand::PreservationPass { reply })
                         .await;
                 }
+                _republish_tick = async {
+                    match republish_ticker.as_mut() {
+                        Some(ticker) => {
+                            ticker.tick().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    // Refresh provider records (and routing) so peers
+                    // that joined after startup learn we provide these
+                    // CIDs, and records survive their TTL.
+                    for env in local_envelopes(&node_service, &node_identity) {
+                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                    }
+                    let _ = swarm.behaviour_mut().kad.bootstrap();
+                }
                 event = swarm.select_next_some() => {
                     match event {
                         libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
@@ -874,6 +902,23 @@ pub async fn spawn_node(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        // Learn the peer's listen addresses for the
+                        // routing table: inbound connections arrive
+                        // from ephemeral ports, so without this the
+                        // DHT cannot dial peers discovered through
+                        // an intermediate node.
+                        libp2p::swarm::SwarmEvent::Behaviour(
+                            AbcBehaviourEvent::Identify(libp2p::identify::Event::Received {
+                                peer_id, info, ..
+                            }),
+                        ) => {
+                            for addr in &info.listen_addrs {
+                                swarm
+                                    .behaviour_mut()
+                                    .kad
+                                    .add_address(&peer_id, addr.clone());
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Catalog(ev)) => {

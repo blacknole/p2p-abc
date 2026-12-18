@@ -636,6 +636,9 @@ pub fn run() {
                     .ok()
                     .and_then(|v| v.parse().ok()),
                 sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
+                kad_republish_interval_secs: std::env::var("P2P_ABC_KAD_REPUBLISH_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok()),
                 auto_sync_on_connect: matches!(
                     std::env::var("P2P_ABC_AUTO_SYNC")
                         .unwrap_or_default()
