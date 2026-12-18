@@ -31,6 +31,7 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 pub struct AppState {
     service: Arc<Service>,
     identity: Arc<LocalIdentity>,
+    objects_root: std::path::PathBuf,
     devices: Arc<std::sync::Mutex<DeviceRegistry>>,
     /// Embedded P2P node, filled asynchronously shortly after startup.
     node: Arc<std::sync::Mutex<Option<Arc<NodeHandle>>>>,
@@ -194,6 +195,27 @@ fn get_progress(
         .service
         .get_progress(parse_id(&asset_id, "asset")?)
         .map_err(err)
+}
+
+/// Absolute object-store path for the Tauri asset protocol (streaming
+/// reads in the webview); scoped in tauri.conf.json to the objects dir.
+#[tauri::command]
+fn asset_path(state: tauri::State<'_, AppState>, asset_id: String) -> Result<String, String> {
+    let asset = state
+        .service
+        .get_asset(parse_id(&asset_id, "asset")?)
+        .map_err(err)?;
+    let object = state
+        .service
+        .store()
+        .get_storage_object(&asset.cid)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("storage object {} not found", asset.cid))?;
+    Ok(state
+        .objects_root
+        .join(&object.file_path)
+        .to_string_lossy()
+        .to_string())
 }
 
 #[tauri::command]
@@ -575,6 +597,9 @@ pub fn run() {
                 })?),
                 bootstrap,
                 preservation_quota_bytes: quota_mb.map(|mb| mb * 1024 * 1024),
+                preservation_interval_secs: std::env::var("P2P_ABC_PRESERVATION_INTERVAL_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok()),
                 sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
             };
             let cell = node_cell.clone();
@@ -591,6 +616,7 @@ pub fn run() {
             app.manage(AppState {
                 service: Arc::new(LibraryService::new(store, objects)),
                 identity: Arc::new(identity),
+                objects_root: root.join("objects-store"),
                 devices: Arc::new(std::sync::Mutex::new(devices)),
                 node: node_cell,
             });
@@ -604,6 +630,7 @@ pub fn run() {
             open_work,
             get_progress,
             save_progress,
+            asset_path,
             read_asset_bytes,
             update_work_metadata,
             get_library_item,

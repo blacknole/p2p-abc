@@ -96,6 +96,10 @@ fn encrypted_sync_between_instances() {
     let service_a = service(dir_a.path());
     import_pdf(&service_a);
     let work_id = service_a.list_works().unwrap()[0].work.id;
+    let collection = service_a
+        .create_collection("Favoritos sync".to_string(), None)
+        .unwrap();
+    service_a.add_to_collection(collection.id, work_id).unwrap();
 
     let identity =
         LocalIdentity::load_or_create(dir_a.path().join("identity.age"), "pw-sync-1234").unwrap();
@@ -114,6 +118,18 @@ fn encrypted_sync_between_instances() {
     let imported = service_b.list_works().unwrap();
     assert_eq!(imported[0].work.id, work_id);
     assert_eq!(imported[0].work.title, "Sistemas distribuidos");
+
+    // Collections travel inside the sync bundle.
+    let synced_collections = service_b.store().list_collections().unwrap();
+    assert_eq!(synced_collections.len(), 1);
+    assert_eq!(synced_collections[0].name, "Favoritos sync");
+    assert_eq!(
+        service_b
+            .store()
+            .collection_works(&synced_collections[0].id)
+            .unwrap(),
+        vec![work_id]
+    );
 
     // Same bundle again: skipped (not newer). Wrong passphrase: error.
     let again = service_b

@@ -21,8 +21,21 @@ interface ReaderProps {
 }
 
 async function fetchAssetBytes(assetId: string): Promise<Uint8Array> {
-  const bytes = await invoke<number[]>("read_asset_bytes", { assetId });
-  return new Uint8Array(bytes);
+  // Preferred: Tauri asset protocol (streamed from the object store,
+  // scoped in tauri.conf.json). Fallback: whole-file invoke, if the
+  // asset protocol is unavailable for any reason.
+  try {
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    const path = await invoke<string>("asset_path", { assetId });
+    const response = await fetch(convertFileSrc(path));
+    if (!response.ok) {
+      throw new Error(`asset fetch failed: ${response.status}`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  } catch {
+    const bytes = await invoke<number[]>("read_asset_bytes", { assetId });
+    return new Uint8Array(bytes);
+  }
 }
 
 /**

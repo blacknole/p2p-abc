@@ -10,7 +10,7 @@
 
 use crate::{LibraryService, ServiceError, ServiceResult};
 use abc_application::{LibraryStore, ObjectStore, PortError, Signer, WorkBundle};
-use abc_domain::{Cid, WorkId};
+use abc_domain::{Cid, Collection, CollectionId, Visibility, WorkId};
 use serde::Serialize;
 use std::io::{Read, Write};
 
@@ -67,6 +67,23 @@ struct SyncEnvelope {
     payload_json: String,
 }
 
+/// Sync payload: works plus collections (Milestone 8 extension).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct SyncPayload {
+    works: Vec<WorkBundle>,
+    collections: Vec<SyncCollection>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct SyncCollection {
+    id: CollectionId,
+    name: String,
+    description: Option<String>,
+    visibility: Visibility,
+    created_at: i64,
+    items: Vec<(WorkId, i64)>,
+}
+
 impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     /// Exports all work bundles as a signed, age-encrypted sync bundle.
     pub fn export_sync_encrypted(
@@ -74,8 +91,27 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         passphrase: &str,
         signer: &dyn Signer,
     ) -> ServiceResult<Vec<u8>> {
-        let bundles = self.store.list_works()?;
-        let payload_json = serde_json::to_string(&bundles)
+        let works = self.store.list_works()?;
+        let mut collections = Vec::new();
+        for collection in self.store.list_collections()? {
+            let items: Vec<(WorkId, i64)> = self
+                .store
+                .collection_works(&collection.id)?
+                .into_iter()
+                .enumerate()
+                .map(|(index, work_id)| (work_id, index as i64))
+                .collect();
+            collections.push(SyncCollection {
+                id: collection.id,
+                name: collection.name,
+                description: collection.description,
+                visibility: collection.visibility,
+                created_at: collection.created_at,
+                items,
+            });
+        }
+        let payload = SyncPayload { works, collections };
+        let payload_json = serde_json::to_string(&payload)
             .map_err(|e| ServiceError::Port(PortError::storage(e.to_string())))?;
         let signature = signer.sign(payload_json.as_bytes())?;
         let envelope = SyncEnvelope {
@@ -123,10 +159,21 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
                 "sync bundle signer is not a paired device".to_string(),
             )));
         }
-        let bundles: Vec<WorkBundle> =
-            serde_json::from_str(&envelope.payload_json).map_err(|e| {
-                ServiceError::Port(PortError::invalid(format!("bad sync payload: {e}")))
-            })?;
+        let payload: SyncPayload = match serde_json::from_str(&envelope.payload_json) {
+            Ok(payload) => payload,
+            // Pre-collections v2 bundles were a bare Vec<WorkBundle>.
+            Err(_) => {
+                let works: Vec<WorkBundle> =
+                    serde_json::from_str(&envelope.payload_json).map_err(|e| {
+                        ServiceError::Port(PortError::invalid(format!("bad sync payload: {e}")))
+                    })?;
+                SyncPayload {
+                    works,
+                    collections: Vec::new(),
+                }
+            }
+        };
+        let bundles = payload.works;
         let mut report = SyncReport::default();
         for incoming in bundles {
             match self.store.get_work(&incoming.work.id)? {
@@ -143,6 +190,28 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
                     report.works_updated += 1;
                 }
                 Some(_) => report.works_skipped += 1,
+            }
+        }
+        for collection in payload.collections {
+            let exists = self
+                .store
+                .list_collections()?
+                .iter()
+                .any(|existing| existing.id == collection.id);
+            if !exists {
+                self.store.create_collection(&Collection {
+                    id: collection.id,
+                    name: collection.name.clone(),
+                    description: collection.description.clone(),
+                    visibility: collection.visibility,
+                    created_at: collection.created_at,
+                })?;
+            }
+            for (work_id, position) in collection.items {
+                if self.store.get_work(&work_id)?.is_some() {
+                    self.store
+                        .add_collection_item(&collection.id, &work_id, position)?;
+                }
             }
         }
         Ok(report)

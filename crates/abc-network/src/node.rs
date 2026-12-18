@@ -108,6 +108,9 @@ pub struct NodeConfig {
     /// Shared passphrase for encrypted private sync bundles.
     /// `None` disables receiving sync pushes (ADR-010).
     pub sync_passphrase: Option<String>,
+    /// Automatic preservation pass interval (seconds). `None` disables
+    /// autopass; manual passes remain available via command.
+    pub preservation_interval_secs: Option<u64>,
 }
 
 /// Outcome of one preservation pass over the catalog (Milestone 6).
@@ -564,7 +567,15 @@ pub async fn spawn_node(
     let (addr_tx, addr_rx) = watch::channel::<Option<Multiaddr>>(None);
     let node_service = service.clone();
     let node_identity = identity.clone();
+    let internal_cmd_tx = cmd_tx.clone();
     let task = tokio::spawn(async move {
+        let mut ticker = config
+            .preservation_interval_secs
+            .map(|secs| tokio::time::interval(Duration::from_secs(secs.max(1))));
+        if let Some(ticker) = ticker.as_mut() {
+            // Skip the immediate first tick: run after one full interval.
+            ticker.tick().await;
+        }
         let mut catalog: HashMap<Cid, CatalogRecord> =
             local_envelopes(&node_service, &node_identity)
                 .into_iter()
@@ -753,6 +764,19 @@ pub async fn spawn_node(
                             let _ = reply.send(node_service.store().find_asset_by_cid(&cid).ok().flatten());
                         }
                     }
+                }
+                _tick = async {
+                    match ticker.as_mut() {
+                        Some(ticker) => {
+                            ticker.tick().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    let (reply, _response) = oneshot::channel();
+                    let _ = internal_cmd_tx
+                        .send(NodeCommand::PreservationPass { reply })
+                        .await;
                 }
                 event = swarm.select_next_some() => {
                     match event {

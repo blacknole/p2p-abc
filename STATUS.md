@@ -119,9 +119,9 @@ decisions first.
   (`Accepted` never transitions directly to `Verified`). The network
   preservation pass fetches scarce catalog assets under quota/consent
   gates with verification; **real PC↔NAS pass verified 18/12/2026**
-  (considered=1, preserved=[demo CID]). ADR-009 diversity proposal
-  (signer-key counting, 7-day observation decay) documented there,
-  still pending owner decision.
+  (considered=1, preserved=[demo CID]), plus an autopass interval mode
+  tested end-to-end. ADR-009 diversity definition **Accepted** by the
+  owner 18/12/2026 (signer-key counting, 7-day observation decay).
 - [x] **Milestone 7 — signed community collections (core)** (18/12/2026):
   `CollectionEnvelope` sign/verify in abc-metadata; library export of a
   signed collection (asset CIDs) and verified local import on another
@@ -146,11 +146,11 @@ sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
 
 ## Known issues / limitations
 
-- Reader engines are provisional (pdf.js + epub.js in webview, ADR-013
-  not accepted): no streaming/range loading (whole asset fetched as
-  number[]), highlights are selection-text annotations (no drawn
-  rectangles), EPUB layout is epub.js defaults. A PDFium engine would
-  replace only the viewer layer.
+- Reader engines are pdf.js + epub.js in the webview (ADR-013
+  Accepted): asset bytes prefer the Tauri asset protocol (scoped to
+  the objects store) with whole-file invoke fallback; highlights are
+  selection-text annotations (no drawn rectangles yet), EPUB layout is
+  epub.js defaults.
 - Metadata extraction is basic (PDF Info dict / EPUB OPF dc fields via
   the isolated worker); shell imports leave title empty so extraction
   wins, falling back to the file stem. Per-platform sandbox hardening
