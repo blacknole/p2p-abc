@@ -17,6 +17,7 @@ multihash.workspace = true
 age.workspace = true
 ed25519-dalek.workspace = true
 keyring = "4.2.0"
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

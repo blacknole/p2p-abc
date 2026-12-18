@@ -52,12 +52,12 @@ fn age_decrypt(passphrase: &str, ciphertext: &[u8]) -> PortResult<Vec<u8>> {
 }
 
 fn random_seed() -> PortResult<[u8; 32]> {
-    // OS randomness via rand_core's OsRng (getrandom backend: Linux,
-    // macOS and Windows alike). This must work on every desktop target;
-    // a Unix-only /dev/urandom shortcut broke Windows CI (18/12/2026).
-    use ed25519_dalek::rand_core::{CryptoRngCore, OsRng};
+    // OS randomness via getrandom (Linux, macOS and Windows alike).
+    // This must work on every desktop target; a Unix-only /dev/urandom
+    // shortcut broke Windows CI (18/12/2026).
     let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
+    getrandom::fill(&mut seed)
+        .map_err(|e| PortError::storage(format!("OS RNG fill failed: {e}")))?;
     Ok(seed)
 }
 
