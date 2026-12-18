@@ -52,24 +52,13 @@ fn age_decrypt(passphrase: &str, ciphertext: &[u8]) -> PortResult<Vec<u8>> {
 }
 
 fn random_seed() -> PortResult<[u8; 32]> {
-    // OS randomness via /dev/urandom (Linux/macOS). Other platforms get a
-    // clear error rather than a weak hand-rolled fallback; wiring the OS
-    // RNG per platform is part of ADR-014's implementation.
-    #[cfg(unix)]
-    {
-        use std::io::Read as _;
-        let mut seed = [0u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut seed))
-            .map_err(|e| PortError::storage(format!("read /dev/urandom: {e}")))?;
-        Ok(seed)
-    }
-    #[cfg(not(unix))]
-    {
-        Err(PortError::storage(
-            "no OS RNG wired for this platform yet (ADR-014)".to_string(),
-        ))
-    }
+    // OS randomness via rand_core's OsRng (getrandom backend: Linux,
+    // macOS and Windows alike). This must work on every desktop target;
+    // a Unix-only /dev/urandom shortcut broke Windows CI (18/12/2026).
+    use ed25519_dalek::rand_core::{CryptoRngCore, OsRng};
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    Ok(seed)
 }
 
 const KEYRING_SERVICE: &str = "p2p-abc";
