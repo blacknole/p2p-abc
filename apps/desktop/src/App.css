@@ -153,3 +153,253 @@ details {
 input[type="search"] {
   min-width: min(22rem, 80vw);
 }
+
+/* --- App shell: top bar, view tabs, cover grid, reader pane --- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+  background: #fff;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid #e5e0d8;
+}
+
+.brand {
+  font-weight: 800;
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+}
+
+.top-search {
+  display: flex;
+  gap: 0.5rem;
+  flex: 1;
+  min-width: 260px;
+}
+
+.top-search input {
+  flex: 1;
+  border-radius: 999px;
+  padding: 0.55rem 1rem;
+  border: 1px solid #d8d2c7;
+  min-width: 0;
+}
+
+.import-btn {
+  cursor: pointer;
+  background: #111827;
+  color: #fff;
+  border-radius: 999px;
+  padding: 0.55rem 1rem;
+  font-weight: 600;
+}
+
+.import-btn input {
+  display: none;
+}
+
+.node-line {
+  font-size: 0.82rem;
+  margin: 0.45rem 0 0;
+}
+
+.segmented {
+  display: flex;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.seg-btn {
+  border: 1px solid #d8d2c7;
+  background: #fff;
+  border-radius: 999px;
+  padding: 0.5rem 1.1rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.seg-btn.active {
+  background: #111827;
+  color: #fff;
+  border-color: #111827;
+}
+
+.cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+  gap: 1.4rem;
+  margin: 1rem 0;
+}
+
+.book-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.book-card.selected .cover-wrap {
+  outline: 3px solid #111827;
+  outline-offset: 2px;
+}
+
+.book-title {
+  font-weight: 700;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.book-meta {
+  color: #6b7280;
+  font-size: 0.85rem;
+}
+
+.cover-wrap {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
+  background: #ddd;
+}
+
+.cover-generated {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  padding: 14px;
+  color: #fff;
+}
+
+.cover-badge {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin-bottom: auto;
+}
+
+.cover-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  font-size: 1.05rem;
+  line-height: 1.15;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cover-author {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  opacity: 0.85;
+}
+
+.cover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.net-results {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.net-item {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+.net-item .cover-wrap {
+  width: 74px;
+  flex: none;
+}
+
+.net-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+}
+
+.reader-pane {
+  background: #fff;
+  border: 1px solid #e5e0d8;
+  border-radius: 16px;
+  padding: 1rem;
+}
+
+.reader-toolbar {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.reader-pane:fullscreen {
+  background: #fff;
+  overflow: auto;
+}
+
+.reader-pane:fullscreen .epub-view {
+  height: calc(100vh - 7.5rem);
+}
+
+/* Opened work: details/annotation column left, reader right at full height. */
+@media (min-width: 901px) {
+  .detail-section {
+    display: grid;
+    grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+    column-gap: 1.75rem;
+    align-items: start;
+  }
+
+  .detail-section > .back-btn,
+  .detail-section > h2,
+  .detail-section > h3,
+  .detail-section > .row,
+  .detail-section > p,
+  .detail-section > ul {
+    grid-column: 1;
+  }
+
+  .detail-section > .back-btn {
+    justify-self: start;
+  }
+
+  .detail-section > .reader-pane {
+    grid-column: 2;
+    grid-row: 1 / span 24;
+    position: sticky;
+    top: 76px;
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+  }
+}

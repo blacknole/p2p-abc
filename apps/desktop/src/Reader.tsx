@@ -77,7 +77,7 @@ function parseEpubCfiRange(anchorData: string | null): string | null {
   }
 }
 
-async function fetchAssetBytes(assetId: string): Promise<Uint8Array> {
+export async function fetchAssetBytes(assetId: string): Promise<Uint8Array> {
   // Preferred: Tauri asset protocol (streamed from the object store,
   // scoped in tauri.conf.json). Fallback: whole-file invoke, if the
   // asset protocol is unavailable for any reason.
