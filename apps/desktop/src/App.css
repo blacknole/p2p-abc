@@ -387,7 +387,7 @@ input[type="search"] {
 /* Window-fullscreen reading mode (Tauri setFullscreen): the pane
    covers the whole screen; Esc (window manager) exits and the
    onResized sync above removes this class. */
-.reader-pane.fs-active {
+.detail-section > .reader-pane.fs-active {
   position: fixed;
   inset: 0;
   z-index: 60;
