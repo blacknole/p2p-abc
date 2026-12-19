@@ -428,7 +428,23 @@ input[type="search"] {
     grid-row: 1 / span 24;
     position: sticky;
     top: 76px;
-    max-height: calc(100vh - 96px);
+    height: calc(100vh - 96px);
     overflow: auto;
   }
+}
+
+/* Reader pane fills its column top-to-bottom; the page is centered. */
+.reader-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-pane .page-wrap {
+  align-self: center;
+}
+
+.reader-pane .epub-view {
+  flex: 1;
+  min-height: 430px;
+  height: auto;
 }
