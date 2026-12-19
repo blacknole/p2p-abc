@@ -447,4 +447,53 @@ input[type="search"] {
   flex: 1;
   min-height: 430px;
   height: auto;
+/* --- Reading mode: the document is the main thing --- */
+.reading-mode {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 4rem);
+  min-height: 0;
+}
+
+.reader-topbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.35rem 0;
+}
+
+.reader-title {
+  flex: 1;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reading-mode .reader-pane {
+  flex: 1;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  background: #eceae4;
+}
+
+.reading-mode .page-wrap {
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+.work-details {
+  margin-top: 0.75rem;
+}
+
+@media (max-width: 900px) {
+  .reading-mode {
+    height: auto;
+  }
+
+  .reading-mode .reader-pane {
+    min-height: 60vh;
+  }
 }
