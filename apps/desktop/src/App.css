@@ -384,6 +384,22 @@ input[type="search"] {
   height: calc(100vh - 7.5rem);
 }
 
+/* Window-fullscreen reading mode (Tauri setFullscreen): the pane
+   covers the whole screen; Esc (window manager) exits and the
+   onResized sync above removes this class. */
+.detail-section > .reader-pane.fs-active {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  border-radius: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+.reader-pane.fs-active .epub-view {
+  height: calc(100vh - 7.5rem);
+}
+
 /* Opened work: details/annotation column left, reader right at full height. */
 @media (min-width: 901px) {
   .detail-section {
