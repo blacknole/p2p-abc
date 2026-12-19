@@ -68,6 +68,7 @@ interface NetworkTitleHit {
   format: string;
   size_bytes: number;
   signer_public_key: string;
+  envelope: unknown;
 }
 
 interface NormalizationReport {
@@ -183,6 +184,8 @@ function App() {
   const [netResults, setNetResults] = useState<NetworkTitleHit[]>([]);
   const [netMsg, setNetMsg] = useState<string | null>(null);
   const [netSearching, setNetSearching] = useState(false);
+  const [downloadingCid, setDownloadingCid] = useState<string | null>(null);
+  const [downloadedCids, setDownloadedCids] = useState<string[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
@@ -342,6 +345,28 @@ function App() {
       setNetMsg(`Error: ${String(error)}`);
     } finally {
       setNetSearching(false);
+    }
+  }
+
+  async function downloadHit(hit: NetworkTitleHit) {
+    setDownloadingCid(hit.cid);
+    setNetMsg(null);
+    try {
+      await invoke<string>("download_network_hit", {
+        envelope: hit.envelope,
+        title: hit.title,
+      });
+      setDownloadedCids((prev) =>
+        prev.includes(hit.cid) ? prev : [...prev, hit.cid],
+      );
+      setNetMsg(
+        `Descargado y verificado: «${hit.title}» ya está en tu biblioteca.`,
+      );
+      await refresh(query);
+    } catch (error) {
+      setNetMsg(`Error al descargar: ${String(error)}`);
+    } finally {
+      setDownloadingCid(null);
     }
   }
 
@@ -716,7 +741,7 @@ function App() {
       <section aria-label="Buscar e importar">
         <div className="row">
           <label>
-            Buscar
+            Buscar en mi biblioteca
             <input
               type="search"
               value={query}
@@ -748,8 +773,9 @@ function App() {
       <section aria-label="Buscar en la red">
         <h2>Buscar en la red por nombre</h2>
         <p className="meta">
-          Solo descubrimiento: pregunta a los nodos conectados qué
-          anuncian con ese título. No descarga ningún archivo.
+          Pregunta a los nodos conectados qué tienen anunciado con
+          ese título. Buscar no descarga nada: para quedarte un
+          archivo, pulsa «Descargar» en su resultado.
         </p>
         <div className="row">
           <label>
@@ -774,13 +800,29 @@ function App() {
           {netResults.map((hit) => (
             <li key={hit.cid}>
               <strong>{hit.title}</strong> · {hit.format} ·{" "}
-              {hit.size_bytes} bytes · CID {hit.cid.slice(0, 16)}…
+              {hit.size_bytes} bytes · CID {hit.cid.slice(0, 16)}…{" "}
+              {downloadedCids.includes(hit.cid) ? (
+                <span className="meta">(ya está en tu biblioteca)</span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={downloadingCid !== null}
+                  onClick={() => void downloadHit(hit)}
+                >
+                  {downloadingCid === hit.cid ? "Descargando…" : "Descargar"}
+                </button>
+              )}
             </li>
           ))}
         </ul>
       </section>
 
       <section aria-label="Obras">
+        <h2>Mi biblioteca</h2>
+        <p className="meta">
+          Estos son los archivos que tienes en tu PC. Haz clic en uno
+          para leerlo y ver sus detalles.
+        </p>
         {load.kind === "loading" && <p role="status">Cargando biblioteca…</p>}
         {load.kind === "error" && (
           <p role="alert">No se pudo cargar la biblioteca: {load.message}</p>
@@ -972,28 +1014,39 @@ function App() {
         </section>
       )}
       <section aria-label="Verificación">
-        <h2>Verificación de integridad</h2>
+        <h2>Mantenimiento</h2>
+        <p className="meta">
+          Comprobaciones de tus archivos locales. La copia automática
+          de archivos escasos (preservación) queda para más adelante.
+        </p>
         <button type="button" onClick={() => void runSweep()}>
           Ejecutar sweep de verificación
         </button>{" "}
         <button type="button" onClick={() => void runGc()}>
           Limpiar huérfanos
-        </button>{" "}
-        <button type="button" onClick={() => void runPreservationPass()}>
-          Pasada de preservación (red)
         </button>
         {sweepMsg && <p role="status">{sweepMsg}</p>}
-        {preservationMsg && <p role="status">{preservationMsg}</p>}
-        <div className="row">
-          <button
-            type="button"
-            disabled={!asset}
-            onClick={() => void dhtLookup()}
-          >
-            Buscar proveedores DHT (archivo seleccionado)
-          </button>
-        </div>
-        {dhtMsg && <p role="status">{dhtMsg}</p>}
+        <details>
+          <summary>Avanzado: preservación automática y DHT</summary>
+          <p className="meta">
+            Copias automáticas de archivos con pocas copias y
+            búsqueda de proveedores DHT. Diferido por ahora.
+          </p>
+          <div className="row">
+            <button type="button" onClick={() => void runPreservationPass()}>
+              Pasada de preservación (red)
+            </button>
+            <button
+              type="button"
+              disabled={!asset}
+              onClick={() => void dhtLookup()}
+            >
+              Buscar proveedores DHT (archivo seleccionado)
+            </button>
+          </div>
+          {preservationMsg && <p role="status">{preservationMsg}</p>}
+          {dhtMsg && <p role="status">{dhtMsg}</p>}
+        </details>
       </section>
 
       <section aria-label="Colecciones">
@@ -1050,7 +1103,7 @@ function App() {
       </section>
 
       <section aria-label="Dispositivos emparejados">
-        <h2>Dispositivos emparejados</h2>
+        <h2>Dispositivos emparejados (avanzado)</h2>
         {ownPubkey && (
           <p>
             Tu clave pública (para emparejar en otro dispositivo):{" "}
@@ -1099,7 +1152,7 @@ function App() {
       </section>
 
       <section aria-label="Sincronización privada">
-        <h2>Sincronización privada</h2>
+        <h2>Sincronización privada (avanzado)</h2>
         <div className="row">
           <label>
             Contraseña del bundle

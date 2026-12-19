@@ -162,6 +162,18 @@ async fn main() {
             );
         }
         let _ = std::io::stdout().flush();
+        if args.iter().any(|arg| arg == "--download-first-hit") {
+            if let Some(first) = hits.first() {
+                let asset_id = node
+                    .fetch_asset_with_title(&first.envelope, Some(&first.title))
+                    .await
+                    .expect("download first hit");
+                println!("DOWNLOADED asset_id={asset_id} title={:?}", first.title);
+                let _ = std::io::stdout().flush();
+            } else {
+                println!("DOWNLOADED none");
+            }
+        }
     }
 
     if args.iter().any(|arg| arg == "--preservation") {

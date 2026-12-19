@@ -565,6 +565,21 @@ async fn network_search_title(
     Ok(handle.search_by_title(&text).await)
 }
 
+/// Downloads (verified) the asset of one title-search hit into the
+/// local library, under the hit's announced title.
+#[tauri::command]
+async fn download_network_hit(
+    state: tauri::State<'_, AppState>,
+    envelope: ManifestEnvelope,
+    title: Option<String>,
+) -> Result<String, String> {
+    let handle = wait_node(&state).await?;
+    Ok(handle
+        .fetch_asset_with_title(&envelope, title.as_deref())
+        .await?
+        .to_string())
+}
+
 #[tauri::command]
 fn own_public_key(state: tauri::State<'_, AppState>) -> String {
     state.identity.public_key_hex()
@@ -724,6 +739,7 @@ pub fn run() {
             preservation_pass,
             dht_lookup,
             network_search_title,
+            download_network_hit,
             own_public_key,
             sync_push
         ])

@@ -519,6 +519,22 @@ async fn title_search_finds_announced_work_without_downloading() {
     assert!(node_b.search_by_title("   ").await.is_empty());
     assert!(node_b.find_local_asset(&cid).await.is_none());
 
+    // Manual download of the hit (user-driven, with its announced
+    // title): now the asset is present and the received work carries
+    // the announced title instead of a generic label.
+    let asset_id = node_b
+        .fetch_asset_with_title(&hits[0].envelope, Some(&hits[0].title))
+        .await
+        .unwrap();
+    let local = node_b.find_local_asset(&cid).await.unwrap();
+    assert_eq!(local.id, asset_id);
+    let db_b = SqliteLibrary::open(dir_b.path().join("library.sqlite")).unwrap();
+    let received = db_b
+        .get_work(&hits[0].envelope.manifest.work_id)
+        .unwrap()
+        .expect("downloaded work registered");
+    assert_eq!(received.work.title, hits[0].title);
+
     node_b.shutdown().await;
     node_a.shutdown().await;
 }

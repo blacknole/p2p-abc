@@ -158,6 +158,7 @@ enum NodeCommand {
     },
     Fetch {
         envelope: ManifestEnvelope,
+        title: Option<String>,
         reply: oneshot::Sender<Result<AssetId, String>>,
     },
     LocalAsset {
@@ -253,10 +254,22 @@ impl NodeHandle {
     }
 
     pub async fn fetch_asset(&self, envelope: &ManifestEnvelope) -> Result<AssetId, String> {
+        self.fetch_asset_with_title(envelope, None).await
+    }
+
+    /// Like [`Self::fetch_asset`], but the received work is titled
+    /// with `title` (the announcing node's claimed title from a
+    /// user-driven search) instead of the generic received label.
+    pub async fn fetch_asset_with_title(
+        &self,
+        envelope: &ManifestEnvelope,
+        title: Option<&str>,
+    ) -> Result<AssetId, String> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(NodeCommand::Fetch {
                 envelope: envelope.clone(),
+                title: title.map(str::to_string),
                 reply,
             })
             .await
@@ -477,6 +490,7 @@ fn libp2p_keypair(
 
 struct PendingFetch {
     envelope: ManifestEnvelope,
+    title: Option<String>,
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
@@ -547,6 +561,7 @@ fn register_fetched(
     envelope: &ManifestEnvelope,
     data: &[u8],
     stored: &abc_application::StoredObject,
+    display_title: Option<&str>,
 ) -> Result<AssetId, String> {
     if let Some(existing) = service
         .store()
@@ -558,7 +573,11 @@ fn register_fetched(
     let now = abc_library::now_secs();
     let work = Work {
         id: envelope.manifest.work_id,
-        title: format!("(recibido) {}", &envelope.manifest.cid.to_string()[..12]),
+        title: display_title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("(recibido) {}", &envelope.manifest.cid.to_string()[..12])),
         subtitle: None,
         abstract_text: None,
         publication_year: None,
@@ -798,12 +817,12 @@ pub async fn spawn_node(
                                 }
                             }
                         }
-                        NodeCommand::Fetch { envelope, reply } => {
+                        NodeCommand::Fetch { envelope, title, reply } => {
                             let first_peer = swarm.connected_peers().next().cloned();
                             match first_peer {
                                 Some(peer) => {
                                     let id = swarm.behaviour_mut().transfer.send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
-                                    pending_fetches.insert(id, PendingFetch { envelope, reply });
+                                    pending_fetches.insert(id, PendingFetch { envelope, title, reply });
                                 }
                                 None => { let _ = reply.send(Err("not connected to any peer".to_string())); }
                             }
@@ -1146,7 +1165,7 @@ pub async fn spawn_node(
                                     Message::Response { request_id, response } => {
                                         if let Some(pending) = pending_fetches.remove(&request_id) {
                                             let is_preservation = preservation_request == Some(request_id);
-                                            let result = complete_fetch(&node_service, &pending.envelope, &response);
+                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref());
                                             if is_preservation {
                                                 preservation_request = None;
                                                 if result.is_ok() {
@@ -1226,7 +1245,14 @@ fn kick_preservation_fetch(
         .behaviour_mut()
         .transfer
         .send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
-    pending_fetches.insert(id, PendingFetch { envelope, reply });
+    pending_fetches.insert(
+        id,
+        PendingFetch {
+            envelope,
+            title: None,
+            reply,
+        },
+    );
     *preservation_request = Some(id);
 }
 
@@ -1367,6 +1393,7 @@ fn complete_fetch(
     service: &Service,
     envelope: &ManifestEnvelope,
     response: &TransferResponse,
+    title: Option<&str>,
 ) -> Result<AssetId, String> {
     use abc_protocol::TransferResponseKind;
     let data = match &response.kind {
@@ -1403,7 +1430,7 @@ fn complete_fetch(
         .objects()
         .put_verified(&data)
         .map_err(|e| e.to_string())?;
-    register_fetched(service, envelope, &data, &stored)
+    register_fetched(service, envelope, &data, &stored, title)
 }
 
 #[cfg(test)]
