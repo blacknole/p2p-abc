@@ -826,6 +826,8 @@ function App() {
 
   return (
     <main className="container">
+      {!selected && (
+      <>
       <header className="topbar">
         <div className="brand">P2P ABC</div>
         <div className="top-search">
@@ -980,11 +982,7 @@ function App() {
               <button
                 key={bundle.work.id}
                 type="button"
-                className={
-                  selected?.work.id === bundle.work.id
-                    ? "book-card selected"
-                    : "book-card"
-                }
+                className="book-card"
                 onClick={() => {
                   void selectWork(bundle);
                   document
@@ -1011,17 +1009,54 @@ function App() {
           })}
         </div>
       </section>)}
+      </>
+      )}
 
       {selected && (
-        <section id="detalle" className="detail-section" aria-label="Detalle de la obra">
-          <button
+        <section id="detalle" className="reading-mode" aria-label="Lectura">
+          <div className="reader-topbar">
+            <button
             type="button"
             className="back-btn"
             onClick={() => setSelected(null)}
           >
             ← Volver a mi biblioteca
           </button>
-          <h2>{selected.work.title}</h2>
+            <span className="reader-title">{selected.work.title}</span>
+            <button
+              type="button"
+              onClick={() => void toggleReaderFullscreen()}
+            >
+              {readerFs ? "⛶ Salir de pantalla completa" : "⛶ Pantalla completa"}
+            </button>
+          </div>
+          {asset ? (
+            <div className={readerFs ? "reader-pane fs-active" : "reader-pane"} ref={readerPaneRef}>
+                
+              <Reader
+                assetId={asset.id}
+                format={asset.format}
+                initialPage={readerPage}
+                initialCfi={epubCfi}
+                highlights={annotations.filter(
+                  (ann) => ann.annotation_type === "highlight",
+                )}
+                onSelectionCapture={setLastSelection}
+                onLocation={handleReaderLocation}
+              />
+              <div className="row">
+                <button type="button" onClick={() => void saveProgress()}>
+                  Guardar posición (página {readerPage})
+                </button>
+              </div>
+              {progressMsg && <p role="status">{progressMsg}</p>}
+              </div>
+          ) : (
+            <p>Esta obra no tiene archivos importados.</p>
+          )}
+          <details className="work-details">
+            <summary>Ficha del documento y anotaciones</summary>
+            <h2>{selected.work.title}</h2>
 
           <div className="row">
             <label>
@@ -1080,8 +1115,10 @@ function App() {
           </div>
           {detailMsg && <p role="status">{detailMsg}</p>}
 
-          {asset ? (
-            <>
+          
+            {asset && (
+              <>
+                
               <p>
                 Archivo: {asset.format} · {asset.size_bytes} bytes
               </p>
@@ -1104,36 +1141,8 @@ function App() {
                 {manifestMsg && <p role="status">{manifestMsg}</p>}
                 {normalizeMsg && <p role="status">{normalizeMsg}</p>}
               </details>
-              <div className={readerFs ? "reader-pane fs-active" : "reader-pane"} ref={readerPaneRef}>
-                <div className="row reader-toolbar">
-                  <span className="meta">Lectura</span>
-                  <button
-                    type="button"
-                    onClick={() => void toggleReaderFullscreen()}
-                  >
-                    {readerFs ? "⛶ Salir de pantalla completa" : "⛶ Pantalla completa"}
-                  </button>
-                </div>
-              <Reader
-                assetId={asset.id}
-                format={asset.format}
-                initialPage={readerPage}
-                initialCfi={epubCfi}
-                highlights={annotations.filter(
-                  (ann) => ann.annotation_type === "highlight",
-                )}
-                onSelectionCapture={setLastSelection}
-                onLocation={handleReaderLocation}
-              />
-              <div className="row">
-                <button type="button" onClick={() => void saveProgress()}>
-                  Guardar posición (página {readerPage})
-                </button>
-              </div>
-              {progressMsg && <p role="status">{progressMsg}</p>}
-              </div>
-
-              <h3>Anotaciones</h3>
+              
+                <h3>Anotaciones</h3>
               <div className="row">
                 <label>
                   Tipo
@@ -1184,10 +1193,9 @@ function App() {
                   </li>
                 ))}
               </ul>
-            </>
-          ) : (
-            <p>Esta obra no tiene archivos importados.</p>
-          )}
+              </>
+            )}
+          </details>
         </section>
       )}
       <details className="advanced">
