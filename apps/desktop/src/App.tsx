@@ -746,7 +746,7 @@ function App() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
-              placeholder="Título, autor…"
+              placeholder="Buscar en mi biblioteca…"
             />
           </label>
           <button type="button" onClick={() => void refresh(query)}>
@@ -1013,6 +1013,13 @@ function App() {
           )}
         </section>
       )}
+      <details className="advanced">
+        <summary>Opciones avanzadas</summary>
+        <p className="meta">
+          Colecciones, mantenimiento, preservación automática,
+          dispositivos y sincronización. No hacen falta para buscar
+          ni para leer.
+        </p>
       <section aria-label="Verificación">
         <h2>Mantenimiento</h2>
         <p className="meta">
@@ -1103,7 +1110,7 @@ function App() {
       </section>
 
       <section aria-label="Dispositivos emparejados">
-        <h2>Dispositivos emparejados (avanzado)</h2>
+        <h2>Dispositivos emparejados</h2>
         {ownPubkey && (
           <p>
             Tu clave pública (para emparejar en otro dispositivo):{" "}
@@ -1152,7 +1159,7 @@ function App() {
       </section>
 
       <section aria-label="Sincronización privada">
-        <h2>Sincronización privada (avanzado)</h2>
+        <h2>Sincronización privada</h2>
         <div className="row">
           <label>
             Contraseña del bundle
@@ -1196,6 +1203,7 @@ function App() {
         </div>
         {syncMsg && <p role="status">{syncMsg}</p>}
       </section>
+      </details>
     </main>
   );
 }

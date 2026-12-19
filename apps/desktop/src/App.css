@@ -1,5 +1,5 @@
 .container {
-  max-width: 44rem;
+  max-width: 68rem;
   margin: 2rem auto;
   padding: 0 1rem;
   font-family: system-ui, sans-serif;
@@ -131,4 +131,25 @@ select {
   border: 1px solid rgba(128, 128, 128, 0.4);
   background: #fff;
   overflow: hidden;
+}
+
+/* Advanced options stay folded away from the simple main screen. */
+details.advanced {
+  margin-top: 2rem;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+  padding-top: 0.75rem;
+}
+
+details.advanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+
+details {
+  margin: 1rem 0;
+}
+
+input[type="search"] {
+  min-width: min(22rem, 80vw);
 }
