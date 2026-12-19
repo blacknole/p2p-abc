@@ -195,6 +195,16 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   asset is now announced and fetched (test rewritten accordingly);
   handbook §27 divergence recorded in the ADR, handbook untouched.
 
+- [x] **Simple flow: manual download from title-search hits; platform
+  priority** (19/12/2026, local stacked branch): search hits now carry
+  a «Descargar» button (`download_network_hit` →
+  `fetch_asset_with_title`, received work keeps the announced title);
+  UI clarified («Buscar en mi biblioteca», «Mi biblioteca» heading,
+  preservation/DHT under an «Avanzado» disclosure, devices/sync
+  labelled advanced). Automatic preservation of scarce documents is
+  deferred by the owner (backend retained). CI matrices drop macOS:
+  Linux primary, Windows secondary, macOS later (owner decision).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).

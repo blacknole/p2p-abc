@@ -143,6 +143,39 @@ async fn main() {
         let _ = std::io::stdout().flush();
     }
 
+    if let Some(text) = arg_value(&args, "--search-title") {
+        // Discovery only: list announced hits, download nothing.
+        // Poll until the bootstrap connection is established.
+        let mut hits = Vec::new();
+        for _ in 0..50 {
+            hits = node.search_by_title(&text).await;
+            if !hits.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        println!("NETWORK_HITS count={}", hits.len());
+        for hit in &hits {
+            println!(
+                "HIT title={:?} cid={} format={:?} size={}",
+                hit.title, hit.cid, hit.format, hit.size_bytes
+            );
+        }
+        let _ = std::io::stdout().flush();
+        if args.iter().any(|arg| arg == "--download-first-hit") {
+            if let Some(first) = hits.first() {
+                let asset_id = node
+                    .fetch_asset_with_title(&first.envelope, Some(&first.title))
+                    .await
+                    .expect("download first hit");
+                println!("DOWNLOADED asset_id={asset_id} title={:?}", first.title);
+                let _ = std::io::stdout().flush();
+            } else {
+                println!("DOWNLOADED none");
+            }
+        }
+    }
+
     if args.iter().any(|arg| arg == "--preservation") {
         // Wait until the peer's announcement lands in our catalog.
         let mut snapshot = node.catalog_snapshot().await;

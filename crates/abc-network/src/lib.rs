@@ -7,4 +7,4 @@ pub mod codec;
 pub mod node;
 
 pub use libp2p::PeerId;
-pub use node::{spawn_node, NodeConfig, NodeHandle, PreservationPassReport};
+pub use node::{spawn_node, NetworkTitleHit, NodeConfig, NodeHandle, PreservationPassReport};
