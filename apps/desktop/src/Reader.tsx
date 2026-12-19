@@ -136,19 +136,54 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetId]);
 
+  // Serialize canvas renders: pdf.js forbids two simultaneous
+  // render() calls on the same canvas (rapid page flips or effect
+  // re-runs otherwise crash with "Cannot use the same canvas during
+  // multiple render() operations"). Each new page cancels the
+  // previous task and waits for it to settle before rendering.
+  const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
+  const renderSeqRef = useRef(0);
+  const renderChainRef = useRef<Promise<void>>(Promise.resolve());
+
   useEffect(() => {
     if (!doc || !canvasRef.current) return;
     let cancelled = false;
+    const seq = ++renderSeqRef.current;
+    const previous = renderChainRef.current;
+    let release: () => void = () => {};
+    const mine = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderChainRef.current = previous.then(() => mine);
     void (async () => {
+      await previous.catch(() => undefined);
+      const stale = () => cancelled || seq !== renderSeqRef.current;
+      if (stale()) {
+        release();
+        return;
+      }
       try {
+        try {
+          renderTaskRef.current?.cancel();
+        } catch {
+          // No previous task to cancel.
+        }
         const pdfPage = await doc.getPage(page);
         const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
+        if (!canvas || stale()) {
+          release();
+          return;
+        }
         const viewport = pdfPage.getViewport({ scale: 1.5 });
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
-        await pdfPage.render({ canvas, viewport }).promise;
-        if (cancelled) return;
+        const task = pdfPage.render({ canvas, viewport });
+        renderTaskRef.current = task;
+        await task.promise;
+        if (stale()) {
+          release();
+          return;
+        }
         const textDiv = textRef.current;
         if (textDiv) {
           textDiv.textContent = "";
@@ -159,13 +194,27 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
           });
           await layer.render();
         }
-        if (!cancelled) onLocation({ page });
+        if (!stale()) {
+          setError(null);
+          onLocation({ page });
+        }
       } catch (e) {
-        if (!cancelled) setError(String(e));
+        const name = (e as { name?: string })?.name ?? "";
+        const message = e instanceof Error ? e.message : String(e);
+        const isCancel =
+          name === "RenderingCancelledException" || /cancel/i.test(message);
+        if (!stale() && !isCancel) setError(String(e));
+      } finally {
+        release();
       }
     })();
     return () => {
       cancelled = true;
+      try {
+        renderTaskRef.current?.cancel();
+      } catch {
+        // Task already settled.
+      }
     };
   }, [doc, page, onLocation]);
 

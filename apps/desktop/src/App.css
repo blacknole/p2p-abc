@@ -154,6 +154,18 @@ input[type="search"] {
   min-width: min(22rem, 80vw);
 }
 
+.empty-state {
+  border: 2px dashed #d8d2c7;
+  border-radius: 16px;
+  padding: 2rem;
+  text-align: center;
+  margin: 1rem 0;
+}
+
+.empty-state .row {
+  justify-content: center;
+}
+
 /* --- App shell: top bar, view tabs, cover grid, reader pane --- */
 .topbar {
   position: sticky;

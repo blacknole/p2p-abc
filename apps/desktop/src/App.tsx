@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 import Reader from "./Reader";
 import BookCover from "./Cover";
-import type { SelectionCapture } from "./Reader";
+import type { ReaderLocation, SelectionCapture } from "./Reader";
 
 // Wire types mirror the serde output of abc-domain (snake_case enums).
 interface Author {
@@ -768,6 +768,11 @@ function App() {
     }
   }
 
+  const handleReaderLocation = useCallback((loc: ReaderLocation) => {
+    setReaderPage(loc.page);
+    if (loc.cfi) setEpubCfi(loc.cfi);
+  }, []);
+
   const asset = assets[0];
   const localNeedle = query.trim().toLowerCase();
   const displayedWorks = localNeedle
@@ -790,14 +795,8 @@ function App() {
             aria-label="Buscar en mi biblioteca"
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void refresh(query);
-            }}
-            placeholder="Buscar en mi biblioteca…"
+            placeholder="Escribe el título o el autor…"
           />
-          <button type="button" onClick={() => void refresh(query)}>
-            Buscar
-          </button>
         </div>
         <label className="import-btn">
           ＋ Añadir libro
@@ -813,10 +812,8 @@ function App() {
         </label>
       </header>
       <p className="meta node-line" role="status">
-        Biblioteca local en tu PC (sin internet) · Nodo P2P:{" "}
-        {nodeStatus
-          ? `${nodeStatus.peer_id.slice(0, 16)}… ${nodeStatus.listen_addr ?? ""}`
-          : "arrancando…"}
+        Tu biblioteca vive en este PC, sin necesitar internet.{" "}
+        {nodeStatus ? "Red de intercambio activa." : "Iniciando la red…"}
       </p>
       {importMsg && <p role="status">{importMsg}</p>}
       <nav className="segmented" aria-label="Vistas principales">
@@ -902,7 +899,32 @@ function App() {
           <p role="alert">No se pudo cargar la biblioteca: {load.message}</p>
         )}
         {load.kind === "ready" && works.length === 0 && (
-          <p>Sin obras todavía. Importa un PDF o EPUB para empezar.</p>
+          <div className="empty-state">
+            <p>
+              <strong>Tu biblioteca está vacía</strong>
+            </p>
+            <p>
+              Añade tu primer libro o artículo, o busca algo que ya
+              tengan otros nodos de la red.
+            </p>
+            <div className="row">
+              <label className="import-btn">
+                ＋ Añadir libro
+                <input
+                  type="file"
+                  accept=".pdf,.epub,application/pdf,application/epub+zip"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (file) void importFile(file);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              <button type="button" onClick={() => setView("red")}>
+                Buscar en la red
+              </button>
+            </div>
+          </div>
         )}
         {load.kind === "ready" &&
           works.length > 0 &&
@@ -1060,10 +1082,7 @@ function App() {
                   (ann) => ann.annotation_type === "highlight",
                 )}
                 onSelectionCapture={setLastSelection}
-                onLocation={(loc) => {
-                  setReaderPage(loc.page);
-                  if (loc.cfi) setEpubCfi(loc.cfi);
-                }}
+                onLocation={handleReaderLocation}
               />
               <div className="row">
                 <button type="button" onClick={() => void saveProgress()}>
@@ -1234,6 +1253,11 @@ function App() {
             <code>{ownPubkey}</code>
           </p>
         )}
+        <p>
+          Tu identificador en la red (Peer ID, para que otro equipo te
+          lo pida al sincronizar):{" "}
+          <code>{nodeStatus?.peer_id ?? "arrancando…"}</code>
+        </p>
         <div className="row">
           <label>
             Clave pública (hex)
