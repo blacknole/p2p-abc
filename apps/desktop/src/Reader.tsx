@@ -108,6 +108,7 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
   const [page, setPage] = useState(Math.max(1, initialPage));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [paneSize, setPaneSize] = useState({ w: 0, h: 0 });
   const [searchText, setSearchText] = useState("");
   const [searchInfo, setSearchInfo] = useState<string | null>(null);
 
@@ -135,6 +136,25 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
     // initialPage is read once when the asset changes, by design.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetId]);
+
+  // Observe the reader pane size: pages are fitted to it (width AND
+  // height), including landscape pages, and re-fitted on resize.
+  useEffect(() => {
+    const pane = canvasRef.current?.closest(".reader-pane") as HTMLElement | null;
+    if (!pane) return;
+    const update = () => {
+      const next = { w: pane.clientWidth, h: pane.clientHeight };
+      setPaneSize((prev) =>
+        Math.abs(prev.w - next.w) < 4 && Math.abs(prev.h - next.h) < 4
+          ? prev
+          : next,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [doc]);
 
   // Serialize canvas renders: pdf.js forbids two simultaneous
   // render() calls on the same canvas (rapid page flips or effect
@@ -174,9 +194,25 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
           release();
           return;
         }
-        const viewport = pdfPage.getViewport({ scale: 1.5 });
+        // Fit the page into the reader pane (full available height),
+        // whatever its orientation. Pane padding is 1rem per side;
+        // reserve ~170px for toolbar/search rows above the page.
+        const base = pdfPage.getViewport({ scale: 1 });
+        const pane = canvas.closest(".reader-pane") as HTMLElement | null;
+        const paneW = pane?.clientWidth ?? paneSize.w;
+        const paneH = pane?.clientHeight ?? paneSize.h;
+        const availW = Math.max(320, paneW - 40);
+        const availH = Math.max(
+          420,
+          paneH >= 600 ? paneH - 170 : window.innerHeight * 0.74,
+        );
+        const fit = Math.min(availW / base.width, availH / base.height);
+        const scale = Math.min(3, Math.max(0.4, Number.isFinite(fit) ? fit : 1.5));
+        const viewport = pdfPage.getViewport({ scale });
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
         const task = pdfPage.render({ canvas, viewport });
         renderTaskRef.current = task;
         await task.promise;
@@ -216,7 +252,7 @@ function PdfReader({ assetId, initialPage, highlights = [], onLocation, onSelect
         // Task already settled.
       }
     };
-  }, [doc, page, onLocation]);
+  }, [doc, page, onLocation, paneSize]);
 
   // Report selections made in the text layer (with page-relative rects
   // for drawn highlights) to the host app.
