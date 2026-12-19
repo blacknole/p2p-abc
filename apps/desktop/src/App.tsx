@@ -1044,25 +1044,27 @@ function App() {
           {asset ? (
             <>
               <p>
-                Archivo: {asset.format} · {asset.size_bytes} bytes · CID{" "}
-                {asset.cid.slice(0, 16)}…
+                Archivo: {asset.format} · {asset.size_bytes} bytes
               </p>
               <p className="meta">
                 Distribución en la red: siempre activada (política de
                 circulación libre del propietario).
               </p>
-              <div className="row">
-                <button type="button" onClick={() => void createManifest()}>
-                  Crear manifiesto firmado
-                </button>
-                {asset.format === "pdf" && (
-                  <button type="button" onClick={() => void normalizePdf()}>
-                    Normalizar PDF
+              <details>
+                <summary>Avanzado: manifiesto firmado y normalizar</summary>
+                <div className="row">
+                  <button type="button" onClick={() => void createManifest()}>
+                    Crear manifiesto firmado
                   </button>
-                )}
-              </div>
-              {manifestMsg && <p role="status">{manifestMsg}</p>}
-              {normalizeMsg && <p role="status">{normalizeMsg}</p>}
+                  {asset.format === "pdf" && (
+                    <button type="button" onClick={() => void normalizePdf()}>
+                      Normalizar PDF
+                    </button>
+                  )}
+                </div>
+                {manifestMsg && <p role="status">{manifestMsg}</p>}
+                {normalizeMsg && <p role="status">{normalizeMsg}</p>}
+              </details>
               <div className="reader-pane" ref={readerPaneRef}>
                 <div className="row reader-toolbar">
                   <span className="meta">Lectura</span>
