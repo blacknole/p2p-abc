@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 import Reader from "./Reader";
-import type { SelectionCapture } from "./Reader";
+import BookCover from "./Cover";
+import type { ReaderLocation, SelectionCapture } from "./Reader";
 
 // Wire types mirror the serde output of abc-domain (snake_case enums).
 interface Author {
@@ -186,6 +187,11 @@ function App() {
   const [netSearching, setNetSearching] = useState(false);
   const [downloadingCid, setDownloadingCid] = useState<string | null>(null);
   const [downloadedCids, setDownloadedCids] = useState<string[]>([]);
+  const [view, setView] = useState<"biblioteca" | "red">("biblioteca");
+  const [coverAssets, setCoverAssets] = useState<
+    Record<string, DigitalAsset | undefined>
+  >({});
+  const readerPaneRef = useRef<HTMLDivElement | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
@@ -508,6 +514,43 @@ function App() {
     }
   }, []);
 
+  // First asset per work, for grid thumbnails.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const entries = await Promise.all(
+        works.map(async (bundle) => {
+          try {
+            const list = await invoke<DigitalAsset[]>("work_assets", {
+              workId: bundle.work.id,
+            });
+            return [bundle.work.id, list[0]] as const;
+          } catch {
+            return [bundle.work.id, undefined] as const;
+          }
+        }),
+      );
+      if (!cancelled) {
+        setCoverAssets(Object.fromEntries(entries.filter(([, a]) => a)));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [works]);
+
+  async function toggleReaderFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await readerPaneRef.current?.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen unavailable in this webview/environment.
+    }
+  }
+
   async function selectWork(bundle: WorkBundle) {
     setSelected(bundle);
     setDetailTitle(bundle.work.title);
@@ -725,53 +768,74 @@ function App() {
     }
   }
 
+  const handleReaderLocation = useCallback((loc: ReaderLocation) => {
+    setReaderPage(loc.page);
+    if (loc.cfi) setEpubCfi(loc.cfi);
+  }, []);
+
   const asset = assets[0];
+  const localNeedle = query.trim().toLowerCase();
+  const displayedWorks = localNeedle
+    ? works.filter(
+        (bundle) =>
+          bundle.work.title.toLowerCase().includes(localNeedle) ||
+          bundle.authors.some((a) =>
+            a.author.display_name.toLowerCase().includes(localNeedle),
+          ),
+      )
+    : works;
 
   return (
     <main className="container">
-      <h1>P2P Academic &amp; Book Commons</h1>
-      <p className="subtitle">Biblioteca local (offline)</p>
-      <p className="meta" role="status">
-        Nodo P2P:{" "}
-        {nodeStatus
-          ? `${nodeStatus.peer_id.slice(0, 16)}… ${nodeStatus.listen_addr ?? ""}`
-          : "arrancando…"}
+      <header className="topbar">
+        <div className="brand">P2P ABC</div>
+        <div className="top-search">
+          <input
+            type="search"
+            aria-label="Buscar en mi biblioteca"
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            placeholder="Escribe el título o el autor…"
+          />
+        </div>
+        <label className="import-btn">
+          ＋ Añadir libro
+          <input
+            type="file"
+            accept=".pdf,.epub,application/pdf,application/epub+zip"
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              if (file) void importFile(file);
+              e.currentTarget.value = "";
+            }}
+          />
+        </label>
+      </header>
+      <p className="meta node-line" role="status">
+        Tu biblioteca vive en este PC, sin necesitar internet.{" "}
+        {nodeStatus ? "Red de intercambio activa." : "Iniciando la red…"}
       </p>
+      {importMsg && <p role="status">{importMsg}</p>}
+      <nav className="segmented" aria-label="Vistas principales">
+        <button
+          type="button"
+          className={view === "biblioteca" ? "seg-btn active" : "seg-btn"}
+          onClick={() => setView("biblioteca")}
+        >
+          Mi biblioteca
+        </button>
+        <button
+          type="button"
+          className={view === "red" ? "seg-btn active" : "seg-btn"}
+          onClick={() => setView("red")}
+        >
+          Buscar en la red
+        </button>
+      </nav>
 
-      <section aria-label="Buscar e importar">
-        <div className="row">
-          <label>
-            Buscar en mi biblioteca
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-              placeholder="Título, autor…"
-            />
-          </label>
-          <button type="button" onClick={() => void refresh(query)}>
-            Buscar
-          </button>
-        </div>
-        <div className="row">
-          <label>
-            Importar PDF/EPUB
-            <input
-              type="file"
-              accept=".pdf,.epub,application/pdf,application/epub+zip"
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
-                if (file) void importFile(file);
-                e.currentTarget.value = "";
-              }}
-            />
-          </label>
-        </div>
-        {importMsg && <p role="status">{importMsg}</p>}
-      </section>
-
+      {view === "red" && (
       <section aria-label="Buscar en la red">
-        <h2>Buscar en la red por nombre</h2>
+        <h2>Buscar en otros nodos</h2>
         <p className="meta">
           Pregunta a los nodos conectados qué tienen anunciado con
           ese título. Buscar no descarga nada: para quedarte un
@@ -796,11 +860,17 @@ function App() {
           </button>
         </div>
         {netMsg && <p role="status">{netMsg}</p>}
-        <ul>
+        <ul className="net-results">
           {netResults.map((hit) => (
-            <li key={hit.cid}>
-              <strong>{hit.title}</strong> · {hit.format} ·{" "}
-              {hit.size_bytes} bytes · CID {hit.cid.slice(0, 16)}…{" "}
+            <li key={hit.cid} className="net-item">
+              <BookCover title={hit.title} format={hit.format} />
+              <div className="net-item-meta">
+                <strong>{hit.title}</strong>
+                <span className="meta">
+                  {hit.format.toUpperCase()} · {hit.size_bytes} bytes · CID{" "}
+                  {hit.cid.slice(0, 16)}…
+                </span>
+              </div>
               {downloadedCids.includes(hit.cid) ? (
                 <span className="meta">(ya está en tu biblioteca)</span>
               ) : (
@@ -815,8 +885,9 @@ function App() {
             </li>
           ))}
         </ul>
-      </section>
+      </section>)}
 
+      {view === "biblioteca" && (
       <section aria-label="Obras">
         <h2>Mi biblioteca</h2>
         <p className="meta">
@@ -828,32 +899,89 @@ function App() {
           <p role="alert">No se pudo cargar la biblioteca: {load.message}</p>
         )}
         {load.kind === "ready" && works.length === 0 && (
-          <p>Sin obras todavía. Importa un PDF o EPUB para empezar.</p>
+          <div className="empty-state">
+            <p>
+              <strong>Tu biblioteca está vacía</strong>
+            </p>
+            <p>
+              Añade tu primer libro o artículo, o busca algo que ya
+              tengan otros nodos de la red.
+            </p>
+            <div className="row">
+              <label className="import-btn">
+                ＋ Añadir libro
+                <input
+                  type="file"
+                  accept=".pdf,.epub,application/pdf,application/epub+zip"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (file) void importFile(file);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              <button type="button" onClick={() => setView("red")}>
+                Buscar en la red
+              </button>
+            </div>
+          </div>
         )}
-        <ul className="works">
-          {works.map((bundle) => (
-            <li key={bundle.work.id}>
+        {load.kind === "ready" &&
+          works.length > 0 &&
+          displayedWorks.length === 0 && (
+            <p>Sin coincidencias en tu biblioteca.</p>
+          )}
+        <div className="cover-grid">
+          {displayedWorks.map((bundle) => {
+            const coverAsset = coverAssets[bundle.work.id];
+            const authors = bundle.authors
+              .map((a) => a.author.display_name)
+              .join(", ");
+            return (
               <button
+                key={bundle.work.id}
                 type="button"
-                className={selected?.work.id === bundle.work.id ? "selected" : ""}
-                onClick={() => void selectWork(bundle)}
+                className={
+                  selected?.work.id === bundle.work.id
+                    ? "book-card selected"
+                    : "book-card"
+                }
+                onClick={() => {
+                  void selectWork(bundle);
+                  document
+                    .getElementById("detalle")
+                    ?.scrollIntoView({ behavior: "smooth" });
+                }}
               >
-                <span className="title">{bundle.work.title}</span>{" "}
-                <span className="meta">
-                  {bundle.authors.map((a) => a.author.display_name).join(", ")}
+                <BookCover
+                  assetId={coverAsset?.id}
+                  format={coverAsset?.format}
+                  title={bundle.work.title}
+                  author={authors}
+                />
+                <span className="book-title">{bundle.work.title}</span>
+                <span className="book-meta">
+                  {authors}
                   {bundle.work.publication_year
                     ? ` · ${bundle.work.publication_year}`
                     : ""}
-                  {` · ${bundle.work.work_type}`}
+                  {coverAsset ? ` · ${coverAsset.format.toUpperCase()}` : ""}
                 </span>
               </button>
-            </li>
-          ))}
-        </ul>
-      </section>
+            );
+          })}
+        </div>
+      </section>)}
 
       {selected && (
-        <section aria-label="Detalle de la obra">
+        <section id="detalle" className="detail-section" aria-label="Detalle de la obra">
+          <button
+            type="button"
+            className="back-btn"
+            onClick={() => setSelected(null)}
+          >
+            ← Volver a mi biblioteca
+          </button>
           <h2>{selected.work.title}</h2>
 
           <div className="row">
@@ -935,6 +1063,16 @@ function App() {
               </div>
               {manifestMsg && <p role="status">{manifestMsg}</p>}
               {normalizeMsg && <p role="status">{normalizeMsg}</p>}
+              <div className="reader-pane" ref={readerPaneRef}>
+                <div className="row reader-toolbar">
+                  <span className="meta">Lectura</span>
+                  <button
+                    type="button"
+                    onClick={() => void toggleReaderFullscreen()}
+                  >
+                    ⛶ Pantalla completa
+                  </button>
+                </div>
               <Reader
                 assetId={asset.id}
                 format={asset.format}
@@ -944,10 +1082,7 @@ function App() {
                   (ann) => ann.annotation_type === "highlight",
                 )}
                 onSelectionCapture={setLastSelection}
-                onLocation={(loc) => {
-                  setReaderPage(loc.page);
-                  if (loc.cfi) setEpubCfi(loc.cfi);
-                }}
+                onLocation={handleReaderLocation}
               />
               <div className="row">
                 <button type="button" onClick={() => void saveProgress()}>
@@ -955,6 +1090,7 @@ function App() {
                 </button>
               </div>
               {progressMsg && <p role="status">{progressMsg}</p>}
+              </div>
 
               <h3>Anotaciones</h3>
               <div className="row">
@@ -1013,6 +1149,13 @@ function App() {
           )}
         </section>
       )}
+      <details className="advanced">
+        <summary>Opciones avanzadas</summary>
+        <p className="meta">
+          Colecciones, mantenimiento, preservación automática,
+          dispositivos y sincronización. No hacen falta para buscar
+          ni para leer.
+        </p>
       <section aria-label="Verificación">
         <h2>Mantenimiento</h2>
         <p className="meta">
@@ -1103,13 +1246,18 @@ function App() {
       </section>
 
       <section aria-label="Dispositivos emparejados">
-        <h2>Dispositivos emparejados (avanzado)</h2>
+        <h2>Dispositivos emparejados</h2>
         {ownPubkey && (
           <p>
             Tu clave pública (para emparejar en otro dispositivo):{" "}
             <code>{ownPubkey}</code>
           </p>
         )}
+        <p>
+          Tu identificador en la red (Peer ID, para que otro equipo te
+          lo pida al sincronizar):{" "}
+          <code>{nodeStatus?.peer_id ?? "arrancando…"}</code>
+        </p>
         <div className="row">
           <label>
             Clave pública (hex)
@@ -1152,7 +1300,7 @@ function App() {
       </section>
 
       <section aria-label="Sincronización privada">
-        <h2>Sincronización privada (avanzado)</h2>
+        <h2>Sincronización privada</h2>
         <div className="row">
           <label>
             Contraseña del bundle
@@ -1196,6 +1344,7 @@ function App() {
         </div>
         {syncMsg && <p role="status">{syncMsg}</p>}
       </section>
+      </details>
     </main>
   );
 }
