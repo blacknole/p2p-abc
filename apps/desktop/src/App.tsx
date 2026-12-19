@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./App.css";
 import Reader from "./Reader";
 import BookCover from "./Cover";
@@ -192,6 +193,7 @@ function App() {
     Record<string, DigitalAsset | undefined>
   >({});
   const readerPaneRef = useRef<HTMLDivElement | null>(null);
+  const [readerFs, setReaderFs] = useState(false);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionName, setCollectionName] = useState("");
   const [collectionJson, setCollectionJson] = useState("");
@@ -539,15 +541,52 @@ function App() {
     };
   }, [works]);
 
+  // Keep the reader pane's fullscreen styling in sync with the
+  // window state (Esc exits window fullscreen at WM level).
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const win = getCurrentWindow();
+        const off = await win.onResized(async () => {
+          try {
+            if (!cancelled) setReaderFs(await win.isFullscreen());
+          } catch {
+            // Window API unavailable; ignore.
+          }
+        });
+        if (cancelled) off();
+        else unlisten = off;
+      } catch {
+        // Not running under Tauri (plain browser dev): no sync.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   async function toggleReaderFullscreen() {
+    try {
+      const win = getCurrentWindow();
+      const next = !(await win.isFullscreen().catch(() => readerFs));
+      await win.setFullscreen(next);
+      setReaderFs(next);
+      return;
+    } catch {
+      // Fall through to element fullscreen (browser dev mode).
+    }
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else {
         await readerPaneRef.current?.requestFullscreen();
       }
+      setReaderFs(Boolean(document.fullscreenElement));
     } catch {
-      // Fullscreen unavailable in this webview/environment.
+      setReaderFs(false);
     }
   }
 
@@ -1065,14 +1104,14 @@ function App() {
                 {manifestMsg && <p role="status">{manifestMsg}</p>}
                 {normalizeMsg && <p role="status">{normalizeMsg}</p>}
               </details>
-              <div className="reader-pane" ref={readerPaneRef}>
+              <div className={readerFs ? "reader-pane fs-active" : "reader-pane"} ref={readerPaneRef}>
                 <div className="row reader-toolbar">
                   <span className="meta">Lectura</span>
                   <button
                     type="button"
                     onClick={() => void toggleReaderFullscreen()}
                   >
-                    ⛶ Pantalla completa
+                    {readerFs ? "⛶ Salir de pantalla completa" : "⛶ Pantalla completa"}
                   </button>
                 </div>
               <Reader
