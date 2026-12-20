@@ -1052,9 +1052,7 @@ pub async fn spawn_node(
                                                     fresh_report.evicted.push(cid.to_string());
                                                     pres_used = pres_used.saturating_sub(size);
                                                 }
-                                                Ok(false) => {
-                                                    eprintln!("abc-node: evict skipped cid={cid} copies={copies}");
-                                                }
+                                                Ok(false) => {}
                                                 Err(error) => {
                                                     eprintln!("abc-node: evict failed cid={cid} copies={copies}: {error}");
                                                 }
@@ -1449,7 +1447,28 @@ pub async fn spawn_node(
                                                     preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
                                                 }
                                             }
+                                            let fetched_ok = result.is_ok();
                                             let _ = pending.reply.send(result);
+                                            if fetched_ok {
+                                                // Announce the new copy to peers
+                                                // already connected (e.g. via an
+                                                // mDNS mesh formed before the
+                                                // download): without this they
+                                                // would not learn we hold it
+                                                // until a reconnect/republish.
+                                                catalog.insert(
+                                                    pending.envelope.manifest.cid.clone(),
+                                                    CatalogRecord::new(
+                                                        pending.envelope.clone(),
+                                                        abc_library::now_secs(),
+                                                        false,
+                                                    ),
+                                                );
+                                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&pending.envelope.manifest.cid.as_str().as_bytes().to_vec()));
+                                                for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
+                                                    swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(pending.envelope.clone()));
+                                                }
+                                            }
                                             if is_preservation {
                                                 kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
                                                 finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
