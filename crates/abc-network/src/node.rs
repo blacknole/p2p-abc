@@ -52,6 +52,11 @@ pub const CATALOG_TTL_SECS: i64 = 24 * 60 * 60;
 /// never evicted — see LibraryService::evict_preservation_copy).
 pub const PRESERVATION_TARGET_COPIES: usize = 3;
 
+/// Well-known DHT rendezvous key: every node provides it, so a
+/// freshly-bootstrapped node can discover *some* online peers
+/// (then dial them) without knowing any address beforehand.
+pub const RENDEZVOUS_KEY: &[u8] = b"/abc/rendezvous/1.0.0";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogState {
@@ -191,6 +196,17 @@ enum NodeCommand {
         cid: Cid,
         reply: oneshot::Sender<Vec<PeerId>>,
     },
+    DhtLookupKey {
+        key: Vec<u8>,
+        reply: oneshot::Sender<Vec<PeerId>>,
+    },
+    DialPeer {
+        peer: PeerId,
+        reply: oneshot::Sender<bool>,
+    },
+    ConnectedPeers {
+        reply: oneshot::Sender<usize>,
+    },
     SyncPush {
         peer: PeerId,
         reply: oneshot::Sender<Result<SyncReport, String>>,
@@ -249,6 +265,12 @@ impl NodeHandle {
     pub async fn search_by_title(&self, text: &str) -> Vec<NetworkTitleHit> {
         if text.trim().is_empty() {
             return Vec::new();
+        }
+        if self.connected_peers().await == 0 {
+            self.discover_rendezvous().await;
+            if self.connected_peers().await == 0 {
+                return Vec::new();
+            }
         }
         let (reply, response) = oneshot::channel();
         if self
@@ -375,6 +397,84 @@ impl NodeHandle {
         }
     }
 
+    /// DHT provider lookup for an arbitrary record key (used for
+    /// the rendezvous key; CID lookups go through `dht_lookup`).
+    pub async fn dht_lookup_key(&self, key: &[u8]) -> Vec<PeerId> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DhtLookupKey {
+                key: key.to_vec(),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        tokio::time::timeout(Duration::from_secs(20), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    /// Dials a peer by ID using addresses learned via Kad/identify
+    /// (including relayed addresses). Returns whether dialing was
+    /// initiated.
+    pub async fn dial_peer(&self, peer: PeerId) -> bool {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DialPeer { peer, reply })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    }
+
+    pub async fn connected_peers(&self) -> usize {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::ConnectedPeers { reply })
+            .await
+            .is_err()
+        {
+            return 0;
+        }
+        tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0)
+    }
+
+    /// Rendezvous discovery: look up providers of the well-known
+    /// rendezvous key through Kad (via any bootstrapped node, e.g.
+    /// a relay) and dial whoever is online. This is the
+    /// zero-config WAN path: paste ONE bootstrap address once,
+    /// then everyone else is found automatically.
+    pub async fn discover_rendezvous(&self) -> Vec<PeerId> {
+        let providers = self.dht_lookup_key(RENDEZVOUS_KEY).await;
+        let mut dialed = Vec::new();
+        for peer in providers {
+            if peer != self.peer_id && self.dial_peer(peer).await {
+                dialed.push(peer);
+            }
+        }
+        if !dialed.is_empty() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        dialed
+    }
+
     /// Restricted DHT lookup (ADR-006 accepted): providers only, by CID.
     pub async fn dht_lookup(&self, cid: &Cid) -> Vec<PeerId> {
         let (reply, response) = oneshot::channel();
@@ -429,12 +529,19 @@ struct AbcBehaviour {
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
     sync: request_response::Behaviour<CborCodec<SyncRequest, SyncResponse>>,
+    // WAN traversal: relay client (relayed connections via a
+    // rendezvous relay), AutoNAT reachability detection, and
+    // DCUtR hole punching upgrades relayed -> direct when possible.
+    relay_client: libp2p::relay::client::Behaviour,
+    autonat: libp2p::autonat::Behaviour,
+    dcutr: libp2p::dcutr::Behaviour,
 }
 
 impl AbcBehaviour {
     fn new(
         peer_id: PeerId,
         public_key: libp2p::identity::PublicKey,
+        relay_client: libp2p::relay::client::Behaviour,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Ok(Self {
             identify: libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
@@ -474,6 +581,9 @@ impl AbcBehaviour {
                 [(StreamProtocol::new(SYNC_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
             ),
+            relay_client,
+            autonat: libp2p::autonat::Behaviour::new(peer_id, libp2p::autonat::Config::default()),
+            dcutr: libp2p::dcutr::Behaviour::new(peer_id),
         })
     }
 }
@@ -722,7 +832,7 @@ pub async fn spawn_node(
 
     let keypair = libp2p_keypair(&identity)?;
     let peer_id = keypair.public().to_peer_id();
-    let behaviour = AbcBehaviour::new(peer_id, keypair.public())?;
+    let public_key = keypair.public();
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
@@ -730,7 +840,14 @@ pub async fn spawn_node(
             (libp2p::tls::Config::new, libp2p::noise::Config::new),
             libp2p::yamux::Config::default,
         )?
-        .with_behaviour(|_| behaviour)?
+        .with_relay_client(
+            (libp2p::tls::Config::new, libp2p::noise::Config::new),
+            libp2p::yamux::Config::default,
+        )?
+        .with_behaviour(|_, relay_client| {
+            AbcBehaviour::new(peer_id, public_key.clone(), relay_client)
+                .expect("build abc behaviour")
+        })?
         .with_swarm_config(|cfg| cfg)
         .build();
 
@@ -751,6 +868,10 @@ pub async fn spawn_node(
                 &envelope.manifest.cid.as_str().as_bytes().to_vec(),
             ));
     }
+    let _ = swarm
+        .behaviour_mut()
+        .kad
+        .start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
 
     let listen_addr = config
         .listen_addr
@@ -809,7 +930,7 @@ pub async fn spawn_node(
         let mut preservation_request: Option<OutboundRequestId> = None;
         let mut pending_dht: HashMap<libp2p::kad::QueryId, oneshot::Sender<Vec<PeerId>>> =
             HashMap::new();
-        let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
+        let mut dht_cooldowns: HashMap<Vec<u8>, std::time::Instant> = HashMap::new();
         let mut preservation_quota = config.preservation_quota_bytes;
         let auto_sync_on_connect = config.auto_sync_on_connect;
         let mut auto_sync_last: HashMap<PeerId, std::time::Instant> = HashMap::new();
@@ -985,18 +1106,40 @@ pub async fn spawn_node(
                             let _ = reply.send(Ok(()));
                         }
                         NodeCommand::DhtLookup { cid, reply } => {
+                            let key_bytes = cid.as_str().as_bytes().to_vec();
                             let cooled = dht_cooldowns
-                                .get(&cid)
+                                .get(&key_bytes)
                                 .map(|at| at.elapsed() < Duration::from_secs(10))
                                 .unwrap_or(false);
                             if cooled {
                                 let _ = reply.send(Vec::new());
                             } else {
-                                dht_cooldowns.insert(cid.clone(), std::time::Instant::now());
-                                let key = libp2p::kad::RecordKey::new(&cid.as_str().as_bytes().to_vec());
+                                dht_cooldowns.insert(key_bytes.clone(), std::time::Instant::now());
+                                let key = libp2p::kad::RecordKey::new(&key_bytes);
                                 let query_id = swarm.behaviour_mut().kad.get_providers(key);
                                 pending_dht.insert(query_id, reply);
                             }
+                        }
+                        NodeCommand::DhtLookupKey { key, reply } => {
+                            let cooled = dht_cooldowns
+                                .get(&key)
+                                .map(|at| at.elapsed() < Duration::from_secs(10))
+                                .unwrap_or(false);
+                            if cooled {
+                                let _ = reply.send(Vec::new());
+                            } else {
+                                dht_cooldowns.insert(key.clone(), std::time::Instant::now());
+                                let record_key = libp2p::kad::RecordKey::new(&key);
+                                let query_id = swarm.behaviour_mut().kad.get_providers(record_key);
+                                pending_dht.insert(query_id, reply);
+                            }
+                        }
+                        NodeCommand::DialPeer { peer, reply } => {
+                            let ok = swarm.dial(peer).is_ok();
+                            let _ = reply.send(ok);
+                        }
+                        NodeCommand::ConnectedPeers { reply } => {
+                            let _ = reply.send(swarm.connected_peers().count());
                         }
                         NodeCommand::SyncPush { peer, reply } => {
                             match &sync_passphrase {
@@ -1073,6 +1216,7 @@ pub async fn spawn_node(
                     // CIDs, and records survive their TTL.
                     for env in local_envelopes(&node_service, &node_identity) {
                         let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
                     }
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
@@ -1085,6 +1229,7 @@ pub async fn spawn_node(
                             let _ = swarm.behaviour_mut().kad.bootstrap();
                             for env in local_envelopes(&node_service, &node_identity) {
                                 let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 swarm.behaviour_mut().catalog.send_request(&peer_id, CatalogRequest::announce(env));
                             }
@@ -1199,6 +1344,20 @@ pub async fn spawn_node(
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Kad(ev)) => {
                             use libp2p::kad::{GetProvidersOk, QueryResult};
+                            // Dial newly routable peers (learned via a
+                            // bootstrap/relay node's routing table):
+                            // this is what turns "bootstrapped to a
+                            // rendezvous node" into actual connections
+                            // to the peers behind it, by direct or
+                            // relayed address as advertised.
+                            if let libp2p::kad::Event::RoutablePeer { peer, address } = &ev {
+                                swarm.behaviour_mut().kad.add_address(peer, address.clone());
+                                if !swarm.is_connected(peer) {
+                                    if let Err(error) = swarm.dial(address.clone()) {
+                                        eprintln!("abc-node: kad routable dial failed: {error}");
+                                    }
+                                }
+                            }
                             if let libp2p::kad::Event::OutboundQueryProgressed { id, result, .. } = ev {
                                 // Only terminal GetProviders results resolve a lookup;
                                 // intermediate GetClosestPeers steps must not complete it.
