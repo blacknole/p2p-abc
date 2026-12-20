@@ -584,7 +584,7 @@ async fn preservation_copy_evicted_when_copies_are_abundant_but_personal_kept() 
     // lose their announcements on slower runners (seen on Windows).
     let mut manual_nodes = Vec::new();
     for dir in [&dir_c, &dir_d] {
-        let mut node = spawn_node(config(dir.path())).await.unwrap();
+        let node = spawn_node(config(dir.path())).await.unwrap();
         node.dial(addr_a_peer.clone()).await.unwrap();
         let mut envelope = None;
         for _ in 0..50 {
