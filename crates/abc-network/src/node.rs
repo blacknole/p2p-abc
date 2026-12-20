@@ -1036,14 +1036,29 @@ pub async fn spawn_node(
                                         }
                                     }
                                     candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+                                    eprintln!(
+                                        "abc-node: preservation sweep candidates={:?} pres_used={pres_used} quota={preservation_quota:?}",
+                                        candidates
+                                            .iter()
+                                            .map(|(cid, copies, size)| (cid.to_string(), *copies, *size))
+                                            .collect::<Vec<_>>()
+                                    );
                                     for (cid, copies, size) in candidates {
                                         let redundant = copies >= PRESERVATION_TARGET_COPIES;
                                         let over_quota = preservation_quota.map(|quota| pres_used > quota).unwrap_or(false);
-                                        if (redundant || over_quota)
-                                            && node_service.evict_preservation_copy(&cid).unwrap_or(false)
-                                        {
-                                            fresh_report.evicted.push(cid.to_string());
-                                            pres_used = pres_used.saturating_sub(size);
+                                        if redundant || over_quota {
+                                            match node_service.evict_preservation_copy(&cid) {
+                                                Ok(true) => {
+                                                    fresh_report.evicted.push(cid.to_string());
+                                                    pres_used = pres_used.saturating_sub(size);
+                                                }
+                                                Ok(false) => {
+                                                    eprintln!("abc-node: evict skipped cid={cid} copies={copies}");
+                                                }
+                                                Err(error) => {
+                                                    eprintln!("abc-node: evict failed cid={cid} copies={copies}: {error}");
+                                                }
+                                            }
                                         }
                                     }
                                 }
