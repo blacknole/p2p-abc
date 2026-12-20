@@ -1447,7 +1447,8 @@ pub async fn spawn_node(
                                                     preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
                                                 }
                                             }
-                                            let fetched_ok = result.is_ok();
+                                            let fetched_asset_id = result.as_ref().ok().copied();
+                                            let fetched_ok = fetched_asset_id.is_some();
                                             let _ = pending.reply.send(result);
                                             if fetched_ok {
                                                 // Announce the new copy to peers
@@ -1456,17 +1457,31 @@ pub async fn spawn_node(
                                                 // download): without this they
                                                 // would not learn we hold it
                                                 // until a reconnect/republish.
-                                                catalog.insert(
-                                                    pending.envelope.manifest.cid.clone(),
-                                                    CatalogRecord::new(
-                                                        pending.envelope.clone(),
-                                                        abc_library::now_secs(),
-                                                        false,
-                                                    ),
-                                                );
-                                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&pending.envelope.manifest.cid.as_str().as_bytes().to_vec()));
-                                                for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
-                                                    swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(pending.envelope.clone()));
+                                                // Sign our own envelope for this
+                                                // asset: receivers count copies
+                                                // by distinct signer keys, so
+                                                // re-announcing the source's
+                                                // envelope would not register
+                                                // as an independent copy.
+                                                if let Some(asset_id) = fetched_asset_id {
+                                                    if let Ok(own_envelope) = node_service.create_signed_manifest(
+                                                        &*node_identity,
+                                                        pending.envelope.manifest.work_id,
+                                                        asset_id,
+                                                    ) {
+                                                        catalog.insert(
+                                                            own_envelope.manifest.cid.clone(),
+                                                            CatalogRecord::new(
+                                                                own_envelope.clone(),
+                                                                abc_library::now_secs(),
+                                                                false,
+                                                            ),
+                                                        );
+                                                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&own_envelope.manifest.cid.as_str().as_bytes().to_vec()));
+                                                        for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
+                                                            swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(own_envelope.clone()));
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if is_preservation {
