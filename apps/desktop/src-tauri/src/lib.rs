@@ -41,6 +41,45 @@ fn node_handle(state: &AppState) -> Option<Arc<NodeHandle>> {
     state.node.lock().ok().and_then(|guard| guard.clone())
 }
 
+/// Lent-space settings shown in the UI (Avanzado > Mantenimiento).
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PreservationSettings {
+    pub quota_bytes: Option<u64>,
+    pub interval_secs: Option<u64>,
+    pub enabled: bool,
+    pub used_bytes: u64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PersistedPreservation {
+    quota_bytes: Option<u64>,
+    interval_secs: Option<u64>,
+    enabled: bool,
+}
+
+fn preservation_defaults() -> PersistedPreservation {
+    PersistedPreservation {
+        quota_bytes: Some(512 * 1024 * 1024),
+        interval_secs: Some(60),
+        enabled: true,
+    }
+}
+
+fn load_preservation_settings(root: &std::path::Path) -> PersistedPreservation {
+    std::fs::read_to_string(root.join("preservation-config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(preservation_defaults)
+}
+
+fn preservation_path(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .objects_root
+        .parent()
+        .map(|root| root.join("preservation-config.json"))
+        .ok_or_else(|| "app data path unavailable".to_string())
+}
+
 async fn wait_node(state: &AppState) -> Result<Arc<NodeHandle>, String> {
     for _ in 0..50 {
         if let Some(handle) = node_handle(state) {
@@ -607,6 +646,64 @@ async fn preservation_pass(
 }
 
 #[tauri::command]
+fn get_preservation_settings(
+    state: tauri::State<'_, AppState>,
+) -> Result<PreservationSettings, String> {
+    let root = state
+        .objects_root
+        .parent()
+        .ok_or_else(|| "app data path unavailable".to_string())?;
+    let cfg = load_preservation_settings(root);
+    Ok(PreservationSettings {
+        quota_bytes: cfg.quota_bytes,
+        interval_secs: cfg.interval_secs,
+        enabled: cfg.enabled,
+        used_bytes: state.service.preservation_used_bytes().map_err(err)?,
+    })
+}
+
+#[tauri::command]
+async fn set_preservation_settings(
+    state: tauri::State<'_, AppState>,
+    quota_mb: Option<u64>,
+    interval_secs: Option<u64>,
+    enabled: bool,
+) -> Result<PreservationSettings, String> {
+    if let Some(mb) = quota_mb
+        && mb > 1024 * 1024
+    {
+        return Err("quota is unreasonably large (max 1 TB)".to_string());
+    }
+    if let Some(secs) = interval_secs
+        && !(10..=86400).contains(&secs)
+    {
+        return Err("interval must be between 10 and 86400 seconds".to_string());
+    }
+    let cfg = PersistedPreservation {
+        quota_bytes: quota_mb.map(|mb| mb * 1024 * 1024),
+        interval_secs,
+        enabled,
+    };
+    std::fs::write(
+        preservation_path(&state)?,
+        serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(handle) = node_handle(&state) {
+        let _ = handle.set_preservation_quota(cfg.quota_bytes).await;
+        let _ = handle
+            .set_preservation_interval(if enabled { cfg.interval_secs } else { None })
+            .await;
+    }
+    Ok(PreservationSettings {
+        quota_bytes: cfg.quota_bytes,
+        interval_secs: cfg.interval_secs,
+        enabled: cfg.enabled,
+        used_bytes: state.service.preservation_used_bytes().map_err(err)?,
+    })
+}
+
+#[tauri::command]
 fn save_progress(
     state: tauri::State<'_, AppState>,
     asset_id: String,
@@ -657,6 +754,7 @@ pub fn run() {
                 .filter(|part| !part.trim().is_empty())
                 .filter_map(|part| part.trim().parse().ok())
                 .collect();
+            let pres_persisted = load_preservation_settings(&root);
             let quota_mb: Option<u64> = std::env::var("P2P_ABC_PRESERVATION_QUOTA_MB")
                 .ok()
                 .and_then(|value| value.parse().ok());
@@ -667,10 +765,17 @@ pub fn run() {
                     Box::<dyn std::error::Error>::from(format!("bad listen addr: {e}"))
                 })?),
                 bootstrap,
-                preservation_quota_bytes: quota_mb.map(|mb| mb * 1024 * 1024),
+                preservation_quota_bytes: quota_mb
+                    .map(|mb| mb * 1024 * 1024)
+                    .or(pres_persisted.quota_bytes),
                 preservation_interval_secs: std::env::var("P2P_ABC_PRESERVATION_INTERVAL_SECS")
                     .ok()
-                    .and_then(|v| v.parse().ok()),
+                    .and_then(|v| v.parse().ok())
+                    .or(if pres_persisted.enabled {
+                        pres_persisted.interval_secs
+                    } else {
+                        None
+                    }),
                 sync_passphrase: std::env::var("P2P_ABC_SYNC_PASSPHRASE").ok(),
                 kad_republish_interval_secs: std::env::var("P2P_ABC_KAD_REPUBLISH_SECS")
                     .ok()
@@ -737,6 +842,8 @@ pub fn run() {
             revoke_device,
             node_status,
             preservation_pass,
+            get_preservation_settings,
+            set_preservation_settings,
             dht_lookup,
             network_search_title,
             download_network_hit,

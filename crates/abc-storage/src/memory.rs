@@ -383,6 +383,28 @@ impl LibraryStore for InMemoryLibrary {
         Ok(classes)
     }
 
+    fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        if inner.assets.remove(asset_id).is_none() {
+            return Err(PortError::not_found(format!("asset {asset_id}")));
+        }
+        inner.progress.remove(asset_id);
+        inner
+            .annotations
+            .retain(|_, annotation| annotation.asset_id != *asset_id);
+        Ok(())
+    }
+
+    fn delete_storage_object(&self, cid: &Cid) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        if inner.objects.remove(cid).is_none() {
+            return Err(PortError::not_found(format!("storage object {cid}")));
+        }
+        inner.classes.remove(cid);
+        inner.blocks.remove(cid);
+        Ok(())
+    }
+
     fn get_library_item(&self, work_id: &WorkId) -> PortResult<Option<LibraryItem>> {
         Ok(self.lock()?.items.get(work_id).cloned())
     }

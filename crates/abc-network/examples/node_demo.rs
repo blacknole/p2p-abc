@@ -72,9 +72,97 @@ fn seed_demo(dir: &std::path::Path) -> Cid {
     outcome.asset().cid.clone()
 }
 
+#[derive(libp2p::swarm::NetworkBehaviour)]
+#[behaviour(prelude = "libp2p::swarm::derive_prelude")]
+#[allow(unreachable_code)]
+struct RelayServerBehaviour {
+    relay: libp2p::relay::Behaviour,
+    identify: libp2p::identify::Behaviour,
+    kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
+}
+
+/// Rendezvous/relay server mode: a reachable node that strangers
+/// can bootstrap from and relay through (NAT traversal). Usage:
+///   node_demo --relay-server --listen /ip4/0.0.0.0/tcp/4003 --secs 600
+/// Prints READY with the address others should use as bootstrap.
+async fn run_relay_server(args: &[String]) {
+    use futures::StreamExt as _;
+    use std::io::Write as _;
+    let listen: Multiaddr = arg_value(args, "--listen")
+        .unwrap_or_else(|| "/ip4/0.0.0.0/tcp/4003".to_string())
+        .parse()
+        .expect("--listen must be a multiaddr");
+    let secs: u64 = arg_value(args, "--secs")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3600);
+    let keypair = libp2p::identity::Keypair::generate_ed25519();
+    let peer_id = keypair.public().to_peer_id();
+    let mut swarm = libp2p::SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_tcp(
+            Default::default(),
+            (libp2p::tls::Config::new, libp2p::noise::Config::new),
+            libp2p::yamux::Config::default,
+        )
+        .expect("tcp transport")
+        .with_behaviour(|key| {
+            let peer_id = key.public().to_peer_id();
+            let mut kad_config =
+                libp2p::kad::Config::new(libp2p::StreamProtocol::new("/abc/kad/1.0.0"));
+            kad_config.set_query_timeout(Duration::from_secs(10));
+            let mut kad = libp2p::kad::Behaviour::with_config(
+                peer_id,
+                libp2p::kad::store::MemoryStore::new(peer_id),
+                kad_config,
+            );
+            kad.set_mode(Some(libp2p::kad::Mode::Server));
+            RelayServerBehaviour {
+                relay: libp2p::relay::Behaviour::new(peer_id, libp2p::relay::Config::default()),
+                identify: libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
+                    "/abc/1.0.0".to_string(),
+                    key.public(),
+                )),
+                kad,
+            }
+        })
+        .expect("relay server behaviour")
+        .with_swarm_config(|cfg| cfg)
+        .build();
+    swarm.listen_on(listen).expect("listen on relay addr");
+    let _ = swarm.behaviour_mut().kad.bootstrap();
+    let _ = swarm
+        .behaviour_mut()
+        .kad
+        .start_providing(libp2p::kad::RecordKey::new(
+            &abc_network::node::RENDEZVOUS_KEY.to_vec(),
+        ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        tokio::select! {
+            event = swarm.select_next_some() => {
+                match event {
+                    libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
+                        println!("READY peer_id={peer_id} listen={address}/p2p/{peer_id}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    libp2p::swarm::SwarmEvent::Behaviour(ev) => {
+                        eprintln!("relay-server event: {ev:?}");
+                    }
+                    _ => {}
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => break,
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--relay-server") {
+        run_relay_server(&args).await;
+        return;
+    }
     let data_dir =
         std::path::PathBuf::from(arg_value(&args, "--data-dir").expect("--data-dir required"));
     let passphrase =

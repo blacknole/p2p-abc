@@ -47,6 +47,16 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 /// time-dependent: an expired announcement is no longer evidence).
 pub const CATALOG_TTL_SECS: i64 = 24 * 60 * 60;
 
+/// Independent copies to keep of a scarce asset: preservation
+/// copies beyond this count are evicted (personal downloads are
+/// never evicted — see LibraryService::evict_preservation_copy).
+pub const PRESERVATION_TARGET_COPIES: usize = 3;
+
+/// Well-known DHT rendezvous key: every node provides it, so a
+/// freshly-bootstrapped node can discover *some* online peers
+/// (then dial them) without knowing any address beforehand.
+pub const RENDEZVOUS_KEY: &[u8] = b"/abc/rendezvous/1.0.0";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogState {
@@ -143,6 +153,8 @@ pub struct PreservationPassReport {
     pub considered: usize,
     pub preserved: Vec<String>,
     pub skipped_quota: usize,
+    /// CIDs whose surplus preservation copies were evicted this pass.
+    pub evicted: Vec<String>,
 }
 
 enum NodeCommand {
@@ -159,6 +171,7 @@ enum NodeCommand {
     Fetch {
         envelope: ManifestEnvelope,
         title: Option<String>,
+        preservation: bool,
         reply: oneshot::Sender<Result<AssetId, String>>,
     },
     LocalAsset {
@@ -171,9 +184,28 @@ enum NodeCommand {
     PreservationPass {
         reply: oneshot::Sender<Result<PreservationPassReport, String>>,
     },
+    SetPreservationQuota {
+        bytes: Option<u64>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SetPreservationInterval {
+        secs: Option<u64>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     DhtLookup {
         cid: Cid,
         reply: oneshot::Sender<Vec<PeerId>>,
+    },
+    DhtLookupKey {
+        key: Vec<u8>,
+        reply: oneshot::Sender<Vec<PeerId>>,
+    },
+    DialPeer {
+        peer: PeerId,
+        reply: oneshot::Sender<bool>,
+    },
+    ConnectedPeers {
+        reply: oneshot::Sender<usize>,
     },
     SyncPush {
         peer: PeerId,
@@ -234,6 +266,12 @@ impl NodeHandle {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        if self.connected_peers().await == 0 {
+            self.discover_rendezvous().await;
+            if self.connected_peers().await == 0 {
+                return Vec::new();
+            }
+        }
         let (reply, response) = oneshot::channel();
         if self
             .commands
@@ -270,6 +308,7 @@ impl NodeHandle {
             .send(NodeCommand::Fetch {
                 envelope: envelope.clone(),
                 title: title.map(str::to_string),
+                preservation: false,
                 reply,
             })
             .await
@@ -330,6 +369,112 @@ impl NodeHandle {
         }
     }
 
+    /// Updates the lent-space quota at runtime (None = unlimited).
+    pub async fn set_preservation_quota(&self, bytes: Option<u64>) -> Result<(), String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::SetPreservationQuota { bytes, reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(5), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the quota reply".to_string()),
+            Err(_) => Err("set preservation quota timed out".to_string()),
+        }
+    }
+
+    /// Enables/disables or retimes the automatic preservation pass.
+    pub async fn set_preservation_interval(&self, secs: Option<u64>) -> Result<(), String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::SetPreservationInterval { secs, reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(5), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the interval reply".to_string()),
+            Err(_) => Err("set preservation interval timed out".to_string()),
+        }
+    }
+
+    /// DHT provider lookup for an arbitrary record key (used for
+    /// the rendezvous key; CID lookups go through `dht_lookup`).
+    pub async fn dht_lookup_key(&self, key: &[u8]) -> Vec<PeerId> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DhtLookupKey {
+                key: key.to_vec(),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        tokio::time::timeout(Duration::from_secs(20), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    /// Dials a peer by ID using addresses learned via Kad/identify
+    /// (including relayed addresses). Returns whether dialing was
+    /// initiated.
+    pub async fn dial_peer(&self, peer: PeerId) -> bool {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DialPeer { peer, reply })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    }
+
+    pub async fn connected_peers(&self) -> usize {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::ConnectedPeers { reply })
+            .await
+            .is_err()
+        {
+            return 0;
+        }
+        tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0)
+    }
+
+    /// Rendezvous discovery: look up providers of the well-known
+    /// rendezvous key through Kad (via any bootstrapped node, e.g.
+    /// a relay) and dial whoever is online. This is the
+    /// zero-config WAN path: paste ONE bootstrap address once,
+    /// then everyone else is found automatically.
+    pub async fn discover_rendezvous(&self) -> Vec<PeerId> {
+        let providers = self.dht_lookup_key(RENDEZVOUS_KEY).await;
+        let mut dialed = Vec::new();
+        for peer in providers {
+            if peer != self.peer_id && self.dial_peer(peer).await {
+                dialed.push(peer);
+            }
+        }
+        if !dialed.is_empty() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        dialed
+    }
+
     /// Restricted DHT lookup (ADR-006 accepted): providers only, by CID.
     pub async fn dht_lookup(&self, cid: &Cid) -> Vec<PeerId> {
         let (reply, response) = oneshot::channel();
@@ -384,12 +529,19 @@ struct AbcBehaviour {
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
     sync: request_response::Behaviour<CborCodec<SyncRequest, SyncResponse>>,
+    // WAN traversal: relay client (relayed connections via a
+    // rendezvous relay), AutoNAT reachability detection, and
+    // DCUtR hole punching upgrades relayed -> direct when possible.
+    relay_client: libp2p::relay::client::Behaviour,
+    autonat: libp2p::autonat::Behaviour,
+    dcutr: libp2p::dcutr::Behaviour,
 }
 
 impl AbcBehaviour {
     fn new(
         peer_id: PeerId,
         public_key: libp2p::identity::PublicKey,
+        relay_client: libp2p::relay::client::Behaviour,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Ok(Self {
             identify: libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
@@ -429,6 +581,9 @@ impl AbcBehaviour {
                 [(StreamProtocol::new(SYNC_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
             ),
+            relay_client,
+            autonat: libp2p::autonat::Behaviour::new(peer_id, libp2p::autonat::Config::default()),
+            dcutr: libp2p::dcutr::Behaviour::new(peer_id),
         })
     }
 }
@@ -491,6 +646,7 @@ fn libp2p_keypair(
 struct PendingFetch {
     envelope: ManifestEnvelope,
     title: Option<String>,
+    preservation: bool,
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
@@ -562,12 +718,20 @@ fn register_fetched(
     data: &[u8],
     stored: &abc_application::StoredObject,
     display_title: Option<&str>,
+    class: StorageClass,
 ) -> Result<AssetId, String> {
     if let Some(existing) = service
         .store()
         .find_asset_by_cid(&envelope.manifest.cid)
         .map_err(|e| e.to_string())?
     {
+        // Ensure the copy carries the class this fetch implies: a
+        // manual (user) download upgrades a preservation copy to
+        // PERSONAL, protecting it from eviction forever.
+        service
+            .store()
+            .add_storage_class(&envelope.manifest.cid, class, abc_library::now_secs())
+            .map_err(|e| e.to_string())?;
         return Ok(existing.id);
     }
     let now = abc_library::now_secs();
@@ -631,7 +795,7 @@ fn register_fetched(
     };
     service
         .store()
-        .create_asset(&asset, &object, &[StorageClass::Personal])
+        .create_asset(&asset, &object, &[class])
         .map_err(|e| e.to_string())?;
     // Persist the manifest blocks so later verification sweeps can
     // re-check partial content on this receiver too.
@@ -668,7 +832,7 @@ pub async fn spawn_node(
 
     let keypair = libp2p_keypair(&identity)?;
     let peer_id = keypair.public().to_peer_id();
-    let behaviour = AbcBehaviour::new(peer_id, keypair.public())?;
+    let public_key = keypair.public();
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
@@ -676,7 +840,14 @@ pub async fn spawn_node(
             (libp2p::tls::Config::new, libp2p::noise::Config::new),
             libp2p::yamux::Config::default,
         )?
-        .with_behaviour(|_| behaviour)?
+        .with_relay_client(
+            (libp2p::tls::Config::new, libp2p::noise::Config::new),
+            libp2p::yamux::Config::default,
+        )?
+        .with_behaviour(|_, relay_client| {
+            AbcBehaviour::new(peer_id, public_key.clone(), relay_client)
+                .expect("build abc behaviour")
+        })?
         .with_swarm_config(|cfg| cfg)
         .build();
 
@@ -697,6 +868,10 @@ pub async fn spawn_node(
                 &envelope.manifest.cid.as_str().as_bytes().to_vec(),
             ));
     }
+    let _ = swarm
+        .behaviour_mut()
+        .kad
+        .start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
 
     let listen_addr = config
         .listen_addr
@@ -755,8 +930,8 @@ pub async fn spawn_node(
         let mut preservation_request: Option<OutboundRequestId> = None;
         let mut pending_dht: HashMap<libp2p::kad::QueryId, oneshot::Sender<Vec<PeerId>>> =
             HashMap::new();
-        let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
-        let preservation_quota = config.preservation_quota_bytes;
+        let mut dht_cooldowns: HashMap<Vec<u8>, std::time::Instant> = HashMap::new();
+        let mut preservation_quota = config.preservation_quota_bytes;
         let auto_sync_on_connect = config.auto_sync_on_connect;
         let mut auto_sync_last: HashMap<PeerId, std::time::Instant> = HashMap::new();
         let sync_passphrase = config.sync_passphrase.clone();
@@ -817,12 +992,12 @@ pub async fn spawn_node(
                                 }
                             }
                         }
-                        NodeCommand::Fetch { envelope, title, reply } => {
+                        NodeCommand::Fetch { envelope, title, preservation, reply } => {
                             let first_peer = swarm.connected_peers().next().cloned();
                             match first_peer {
                                 Some(peer) => {
                                     let id = swarm.behaviour_mut().transfer.send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
-                                    pending_fetches.insert(id, PendingFetch { envelope, title, reply });
+                                    pending_fetches.insert(id, PendingFetch { envelope, title, preservation, reply });
                                 }
                                 None => { let _ = reply.send(Err("not connected to any peer".to_string())); }
                             }
@@ -835,9 +1010,57 @@ pub async fn spawn_node(
                                     catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 }
                                 let now = abc_library::now_secs();
-                                let used: u64 = node_service.store().list_storage_objects().map(|objects| objects.iter().map(|o| o.size_bytes).sum()).unwrap_or(0);
-                                let remaining = preservation_quota.map(|quota| quota.saturating_sub(used));
                                 let mut fresh_report = PreservationPassReport::default();
+                                // Evict surplus preservation copies FIRST:
+                                // redundant (>= target copies observed) or
+                                // over the lent-space quota, most-redundant
+                                // first. Personal/pinned copies never evict.
+                                let mut pres_used = node_service.preservation_used_bytes().unwrap_or(0);
+                                {
+                                    let own_key = node_identity.public_key_hex();
+                                    let mut candidates: Vec<(Cid, usize, u64)> = Vec::new();
+                                    if let Ok(objects) = node_service.store().list_storage_objects() {
+                                        for object in objects {
+                                            let classes = node_service.store().storage_classes(&object.cid).unwrap_or_default();
+                                            if !classes.contains(&StorageClass::Preservation)
+                                                || classes.contains(&StorageClass::Personal)
+                                                || classes.contains(&StorageClass::Pinned)
+                                            {
+                                                continue;
+                                            }
+                                            let copies = observations
+                                                .get(&object.cid)
+                                                .map(|map| map.keys().filter(|key| *key != &own_key).count())
+                                                .unwrap_or(0);
+                                            candidates.push((object.cid.clone(), copies, object.size_bytes));
+                                        }
+                                    }
+                                    candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+                                    eprintln!(
+                                        "abc-node: preservation sweep candidates={:?} pres_used={pres_used} quota={preservation_quota:?}",
+                                        candidates
+                                            .iter()
+                                            .map(|(cid, copies, size)| (cid.to_string(), *copies, *size))
+                                            .collect::<Vec<_>>()
+                                    );
+                                    for (cid, copies, size) in candidates {
+                                        let redundant = copies >= PRESERVATION_TARGET_COPIES;
+                                        let over_quota = preservation_quota.map(|quota| pres_used > quota).unwrap_or(false);
+                                        if redundant || over_quota {
+                                            match node_service.evict_preservation_copy(&cid) {
+                                                Ok(true) => {
+                                                    fresh_report.evicted.push(cid.to_string());
+                                                    pres_used = pres_used.saturating_sub(size);
+                                                }
+                                                Ok(false) => {}
+                                                Err(error) => {
+                                                    eprintln!("abc-node: evict failed cid={cid} copies={copies}: {error}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let remaining = preservation_quota.map(|quota| quota.saturating_sub(pres_used));
                                 let mut queue: VecDeque<ManifestEnvelope> = VecDeque::new();
                                 for (cid, record) in catalog.clone() {
                                     if now > record.expires_at { continue; }
@@ -881,19 +1104,55 @@ pub async fn spawn_node(
                                 finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
                             }
                         }
+                        NodeCommand::SetPreservationQuota { bytes, reply } => {
+                            preservation_quota = bytes;
+                            let _ = reply.send(Ok(()));
+                        }
+                        NodeCommand::SetPreservationInterval { secs, reply } => {
+                            ticker = secs
+                                .filter(|s| *s > 0)
+                                .map(|s| tokio::time::interval(Duration::from_secs(s.max(1))));
+                            if let Some(active) = ticker.as_mut() {
+                                // Skip the immediate first tick, like at startup.
+                                active.tick().await;
+                            }
+                            let _ = reply.send(Ok(()));
+                        }
                         NodeCommand::DhtLookup { cid, reply } => {
+                            let key_bytes = cid.as_str().as_bytes().to_vec();
                             let cooled = dht_cooldowns
-                                .get(&cid)
+                                .get(&key_bytes)
                                 .map(|at| at.elapsed() < Duration::from_secs(10))
                                 .unwrap_or(false);
                             if cooled {
                                 let _ = reply.send(Vec::new());
                             } else {
-                                dht_cooldowns.insert(cid.clone(), std::time::Instant::now());
-                                let key = libp2p::kad::RecordKey::new(&cid.as_str().as_bytes().to_vec());
+                                dht_cooldowns.insert(key_bytes.clone(), std::time::Instant::now());
+                                let key = libp2p::kad::RecordKey::new(&key_bytes);
                                 let query_id = swarm.behaviour_mut().kad.get_providers(key);
                                 pending_dht.insert(query_id, reply);
                             }
+                        }
+                        NodeCommand::DhtLookupKey { key, reply } => {
+                            let cooled = dht_cooldowns
+                                .get(&key)
+                                .map(|at| at.elapsed() < Duration::from_secs(10))
+                                .unwrap_or(false);
+                            if cooled {
+                                let _ = reply.send(Vec::new());
+                            } else {
+                                dht_cooldowns.insert(key.clone(), std::time::Instant::now());
+                                let record_key = libp2p::kad::RecordKey::new(&key);
+                                let query_id = swarm.behaviour_mut().kad.get_providers(record_key);
+                                pending_dht.insert(query_id, reply);
+                            }
+                        }
+                        NodeCommand::DialPeer { peer, reply } => {
+                            let ok = swarm.dial(peer).is_ok();
+                            let _ = reply.send(ok);
+                        }
+                        NodeCommand::ConnectedPeers { reply } => {
+                            let _ = reply.send(swarm.connected_peers().count());
                         }
                         NodeCommand::SyncPush { peer, reply } => {
                             match &sync_passphrase {
@@ -970,6 +1229,7 @@ pub async fn spawn_node(
                     // CIDs, and records survive their TTL.
                     for env in local_envelopes(&node_service, &node_identity) {
                         let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
                     }
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
@@ -982,6 +1242,7 @@ pub async fn spawn_node(
                             let _ = swarm.behaviour_mut().kad.bootstrap();
                             for env in local_envelopes(&node_service, &node_identity) {
                                 let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
+                                let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 swarm.behaviour_mut().catalog.send_request(&peer_id, CatalogRequest::announce(env));
                             }
@@ -1096,6 +1357,20 @@ pub async fn spawn_node(
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Kad(ev)) => {
                             use libp2p::kad::{GetProvidersOk, QueryResult};
+                            // Dial newly routable peers (learned via a
+                            // bootstrap/relay node's routing table):
+                            // this is what turns "bootstrapped to a
+                            // rendezvous node" into actual connections
+                            // to the peers behind it, by direct or
+                            // relayed address as advertised.
+                            if let libp2p::kad::Event::RoutablePeer { peer, address } = &ev {
+                                swarm.behaviour_mut().kad.add_address(peer, address.clone());
+                                if !swarm.is_connected(peer) {
+                                    if let Err(error) = swarm.dial(address.clone()) {
+                                        eprintln!("abc-node: kad routable dial failed: {error}");
+                                    }
+                                }
+                            }
                             if let libp2p::kad::Event::OutboundQueryProgressed { id, result, .. } = ev {
                                 // Only terminal GetProviders results resolve a lookup;
                                 // intermediate GetClosestPeers steps must not complete it.
@@ -1165,14 +1440,50 @@ pub async fn spawn_node(
                                     Message::Response { request_id, response } => {
                                         if let Some(pending) = pending_fetches.remove(&request_id) {
                                             let is_preservation = preservation_request == Some(request_id);
-                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref());
+                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref(), pending.preservation);
                                             if is_preservation {
                                                 preservation_request = None;
                                                 if result.is_ok() {
                                                     preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
                                                 }
                                             }
+                                            let fetched_asset_id = result.as_ref().ok().copied();
+                                            let fetched_ok = fetched_asset_id.is_some();
                                             let _ = pending.reply.send(result);
+                                            if fetched_ok {
+                                                // Announce the new copy to peers
+                                                // already connected (e.g. via an
+                                                // mDNS mesh formed before the
+                                                // download): without this they
+                                                // would not learn we hold it
+                                                // until a reconnect/republish.
+                                                // Sign our own envelope for this
+                                                // asset: receivers count copies
+                                                // by distinct signer keys, so
+                                                // re-announcing the source's
+                                                // envelope would not register
+                                                // as an independent copy.
+                                                if let Some(asset_id) = fetched_asset_id {
+                                                    if let Ok(own_envelope) = node_service.create_signed_manifest(
+                                                        &*node_identity,
+                                                        pending.envelope.manifest.work_id,
+                                                        asset_id,
+                                                    ) {
+                                                        catalog.insert(
+                                                            own_envelope.manifest.cid.clone(),
+                                                            CatalogRecord::new(
+                                                                own_envelope.clone(),
+                                                                abc_library::now_secs(),
+                                                                false,
+                                                            ),
+                                                        );
+                                                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&own_envelope.manifest.cid.as_str().as_bytes().to_vec()));
+                                                        for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
+                                                            swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(own_envelope.clone()));
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             if is_preservation {
                                                 kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
                                                 finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
@@ -1250,6 +1561,7 @@ fn kick_preservation_fetch(
         PendingFetch {
             envelope,
             title: None,
+            preservation: true,
             reply,
         },
     );
@@ -1394,6 +1706,7 @@ fn complete_fetch(
     envelope: &ManifestEnvelope,
     response: &TransferResponse,
     title: Option<&str>,
+    preservation: bool,
 ) -> Result<AssetId, String> {
     use abc_protocol::TransferResponseKind;
     let data = match &response.kind {
@@ -1430,7 +1743,18 @@ fn complete_fetch(
         .objects()
         .put_verified(&data)
         .map_err(|e| e.to_string())?;
-    register_fetched(service, envelope, &data, &stored, title)
+    register_fetched(
+        service,
+        envelope,
+        &data,
+        &stored,
+        title,
+        if preservation {
+            StorageClass::Preservation
+        } else {
+            StorageClass::Personal
+        },
+    )
 }
 
 #[cfg(test)]

@@ -73,6 +73,13 @@ interface NetworkTitleHit {
   envelope: unknown;
 }
 
+interface PreservationSettings {
+  quota_bytes: number | null;
+  interval_secs: number | null;
+  enabled: boolean;
+  used_bytes: number;
+}
+
 interface NormalizationReport {
   asset_id: string;
   source_asset_id: string;
@@ -189,6 +196,11 @@ function App() {
   const [downloadingCid, setDownloadingCid] = useState<string | null>(null);
   const [downloadedCids, setDownloadedCids] = useState<string[]>([]);
   const [view, setView] = useState<"biblioteca" | "red">("biblioteca");
+  const [presQuotaMb, setPresQuotaMb] = useState("512");
+  const [presIntervalSecs, setPresIntervalSecs] = useState("60");
+  const [presEnabled, setPresEnabled] = useState(true);
+  const [presUsedBytes, setPresUsedBytes] = useState(0);
+  const [presMsg, setPresMsg] = useState<string | null>(null);
   const [coverAssets, setCoverAssets] = useState<
     Record<string, DigitalAsset | undefined>
   >({});
@@ -353,6 +365,62 @@ function App() {
       setNetMsg(`Error: ${String(error)}`);
     } finally {
       setNetSearching(false);
+    }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const settings = await invoke<PreservationSettings>(
+          "get_preservation_settings",
+        );
+        setPresQuotaMb(
+          settings.quota_bytes !== null
+            ? String(Math.round(settings.quota_bytes / 1048576))
+            : "",
+        );
+        setPresIntervalSecs(
+          settings.interval_secs !== null
+            ? String(settings.interval_secs)
+            : "60",
+        );
+        setPresEnabled(settings.enabled);
+        setPresUsedBytes(settings.used_bytes);
+      } catch {
+        // Defaults remain until the shell responds.
+      }
+    })();
+  }, []);
+
+  async function savePreservationSettings() {
+    const quotaMb = presQuotaMb.trim() === "" ? null : Number(presQuotaMb);
+    const intervalSecs =
+      presIntervalSecs.trim() === "" ? null : Number(presIntervalSecs);
+    if (quotaMb !== null && (!Number.isFinite(quotaMb) || quotaMb < 0)) {
+      setPresMsg("El espacio debe ser un número de MB válido (o vacío).");
+      return;
+    }
+    if (
+      intervalSecs !== null &&
+      (!Number.isFinite(intervalSecs) || intervalSecs < 10 || intervalSecs > 86400)
+    ) {
+      setPresMsg("La revisión debe estar entre 10 y 86400 segundos.");
+      return;
+    }
+    try {
+      const saved = await invoke<PreservationSettings>(
+        "set_preservation_settings",
+        {
+          quotaMb: quotaMb !== null ? Math.round(quotaMb) : null,
+          intervalSecs:
+            intervalSecs !== null ? Math.round(intervalSecs) : null,
+          enabled: presEnabled,
+        },
+      );
+      setPresUsedBytes(saved.used_bytes);
+      setPresMsg("Guardado. Se aplica al instante y en próximos arranques.");
+    } catch (error) {
+      setPresMsg(`Error: ${String(error)}`);
     }
   }
 
@@ -1211,6 +1279,48 @@ function App() {
           Comprobaciones de tus archivos locales. La copia automática
           de archivos escasos (preservación) queda para más adelante.
         </p>
+        <div className="preservation-box">
+          <label>
+            <input
+              type="checkbox"
+              checked={presEnabled}
+              onChange={(e) => setPresEnabled(e.currentTarget.checked)}
+            />{" "}
+            Descargar automáticamente archivos con pocas copias
+          </label>
+          <div className="row">
+            <label>
+              Espacio que prestas (MB)
+              <input
+                type="number"
+                min={0}
+                value={presQuotaMb}
+                onChange={(e) => setPresQuotaMb(e.currentTarget.value)}
+                placeholder="512"
+              />
+            </label>
+            <label>
+              Revisar cada (segundos)
+              <input
+                type="number"
+                min={10}
+                max={86400}
+                value={presIntervalSecs}
+                onChange={(e) => setPresIntervalSecs(e.currentTarget.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void savePreservationSettings()}>
+              Guardar espacio
+            </button>
+          </div>
+          <p className="meta">
+            En uso ahora: {(presUsedBytes / 1048576).toFixed(1)} MB de{" "}
+            {presQuotaMb || "∞"} MB prestados. Si un archivo tiene ya
+            suficientes copias en otros equipos, la tuya se borra sola;
+            tus descargas personales nunca se borran.
+          </p>
+          {presMsg && <p role="status">{presMsg}</p>}
+        </div>
         <button type="button" onClick={() => void runSweep()}>
           Ejecutar sweep de verificación
         </button>{" "}
