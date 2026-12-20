@@ -579,7 +579,10 @@ async fn preservation_copy_evicted_when_copies_are_abundant_but_personal_kept() 
     }
     assert!(preserved, "B should preserve a scarce copy first");
 
-    // C and D download manually (PERSONAL copies).
+    // C and D download manually (PERSONAL copies). Keep them alive
+    // until the end: shutting them down right after dialing B can
+    // lose their announcements on slower runners (seen on Windows).
+    let mut manual_nodes = Vec::new();
     for dir in [&dir_c, &dir_d] {
         let mut node = spawn_node(config(dir.path())).await.unwrap();
         node.dial(addr_a_peer.clone()).await.unwrap();
@@ -596,21 +599,14 @@ async fn preservation_copy_evicted_when_copies_are_abundant_but_personal_kept() 
         assert!(node.find_local_asset(&cid).await.is_some());
         // Announce to B so B observes this extra copy.
         node.dial(addr_b_peer.clone()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-        // Keep nodes alive in variables via leak-free scope: shutdown
-        // after B eviction is asserted below through fresh handles is
-        // complex; instead keep them in a Vec.
-        // (Nodes are shut down at test end via the handles below.)
-        // SAFETY of test structure: moved into leaked vec intentionally
-        // would leak; instead we shut down after dialing B because
-        // B already recorded the announcement observation.
-        node.shutdown().await;
+        manual_nodes.push(node);
     }
+    tokio::time::sleep(Duration::from_secs(3)).await;
 
     // B's next passes must evict its surplus preservation copy and
     // NOT refetch it (3 other copies exist -> Monitor/Ignore).
     let mut evicted = false;
-    for _ in 0..40 {
+    for _ in 0..120 {
         let report = node_b.preservation_pass().await.unwrap();
         if report.evicted.contains(&cid.to_string()) {
             evicted = true;
@@ -623,6 +619,9 @@ async fn preservation_copy_evicted_when_copies_are_abundant_but_personal_kept() 
     assert!(evicted, "B should evict its surplus preservation copy");
     assert!(node_b.find_local_asset(&cid).await.is_none());
 
+    for mut node in manual_nodes {
+        node.shutdown().await;
+    }
     node_b.shutdown().await;
     node_a.shutdown().await;
 }
