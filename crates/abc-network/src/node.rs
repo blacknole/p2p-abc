@@ -266,12 +266,18 @@ impl NodeHandle {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        if self.connected_peers().await == 0 {
-            self.discover_rendezvous().await;
-            if self.connected_peers().await == 0 {
-                return Vec::new();
-            }
+        let hits = self.query_title_round(text).await;
+        if !hits.is_empty() {
+            return hits;
         }
+        // Nothing found among currently connected peers (e.g. only a
+        // relay/bootstrap node is connected): discover rendezvous
+        // providers via Kad, dial them (direct or relayed), retry.
+        self.discover_rendezvous().await;
+        self.query_title_round(text).await
+    }
+
+    async fn query_title_round(&self, text: &str) -> Vec<NetworkTitleHit> {
         let (reply, response) = oneshot::channel();
         if self
             .commands
@@ -890,6 +896,7 @@ pub async fn spawn_node(
     let node_identity = identity.clone();
     let internal_cmd_tx = cmd_tx.clone();
     let task = tokio::spawn(async move {
+        let bootstrap_addrs = config.bootstrap.clone();
         let mut ticker = config
             .preservation_interval_secs
             .map(|secs| tokio::time::interval(Duration::from_secs(secs.max(1))));
@@ -1148,7 +1155,16 @@ pub async fn spawn_node(
                             }
                         }
                         NodeCommand::DialPeer { peer, reply } => {
-                            let ok = swarm.dial(peer).is_ok();
+                            // Direct dial first (address book from
+                            // Kad/identify); if the peer's address is
+                            // unknown, fall back to dialing it through
+                            // the bootstrap relay's circuit address.
+                            let mut ok = swarm.dial(peer).is_ok();
+                            if !ok {
+                                if let Some(relayed) = relayed_addr_for(&bootstrap_addrs, &peer) {
+                                    ok = swarm.dial(relayed).is_ok();
+                                }
+                            }
                             let _ = reply.send(ok);
                         }
                         NodeCommand::ConnectedPeers { reply } => {
@@ -1520,6 +1536,22 @@ pub async fn spawn_node(
         listen_addr: addr_rx,
         task: Some(task),
     })
+}
+
+/// Builds a relayed address for `peer` through the first bootstrap
+/// node (e.g. /ip4/1.2.3.4/tcp/4003/p2p-circuit/p2p/<peer>), used
+/// when the peer is behind NAT and only reachable via the relay.
+fn relayed_addr_for(bootstraps: &[Multiaddr], peer: &PeerId) -> Option<Multiaddr> {
+    let mut addr = bootstraps.first()?.clone();
+    if matches!(
+        addr.iter().last(),
+        Some(libp2p::multiaddr::Protocol::P2p(_))
+    ) {
+        addr.pop();
+    }
+    addr.push(libp2p::multiaddr::Protocol::P2pCircuit);
+    addr.push(libp2p::multiaddr::Protocol::P2p(*peer));
+    Some(addr)
 }
 
 fn peer_from_multiaddr(addr: &Multiaddr) -> Option<PeerId> {
