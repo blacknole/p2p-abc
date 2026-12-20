@@ -201,6 +201,8 @@ function App() {
   const [presEnabled, setPresEnabled] = useState(true);
   const [presUsedBytes, setPresUsedBytes] = useState(0);
   const [presMsg, setPresMsg] = useState<string | null>(null);
+  const [bootstrapAddr, setBootstrapAddr] = useState("");
+  const [bootstrapMsg, setBootstrapMsg] = useState<string | null>(null);
   const [coverAssets, setCoverAssets] = useState<
     Record<string, DigitalAsset | undefined>
   >({});
@@ -421,6 +423,21 @@ function App() {
       setPresMsg("Guardado. Se aplica al instante y en próximos arranques.");
     } catch (error) {
       setPresMsg(`Error: ${String(error)}`);
+    }
+  }
+
+  async function connectToNode() {
+    if (!bootstrapAddr.trim()) return;
+    setBootstrapMsg(null);
+    try {
+      const saved = await invoke<string>("connect_to_node", {
+        address: bootstrapAddr.trim(),
+      });
+      setBootstrapMsg(
+        `Conectando con ${saved}… Quedará guardado para los próximos arranques.`,
+      );
+    } catch (error) {
+      setBootstrapMsg(`No se pudo conectar: ${String(error)}`);
     }
   }
 
@@ -1416,6 +1433,39 @@ function App() {
           Tu identificador en la red (Peer ID, para que otro equipo te
           lo pida al sincronizar):{" "}
           <code>{nodeStatus?.peer_id ?? "arrancando…"}</code>
+        </p>
+        <p>
+          Tu dirección para conectar desde otro equipo (copia esto y
+          pégalo en su app):{" "}
+          <code>
+            {nodeStatus
+              ? `${(nodeStatus.listen_addr ?? "").replace(/\/p2p\/.*$/, "")}/p2p/${nodeStatus.peer_id}`
+              : "arrancando…"}
+          </code>
+        </p>
+        <div className="row">
+          <label>
+            Conectar con otro nodo (pega su dirección completa)
+            <input
+              type="text"
+              value={bootstrapAddr}
+              onChange={(e) => setBootstrapAddr(e.currentTarget.value)}
+              placeholder="/ip4/…/tcp/…/p2p/…"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={!bootstrapAddr.trim()}
+            onClick={() => void connectToNode()}
+          >
+            Conectar
+          </button>
+        </div>
+        {bootstrapMsg && <p role="status">{bootstrapMsg}</p>}
+        <p className="meta">
+          Si el otro equipo está en otra red, necesita una dirección
+          alcanzable (misma red local, VPN tipo Tailscale o IP pública
+          con el puerto accesible).
         </p>
         <div className="row">
           <label>

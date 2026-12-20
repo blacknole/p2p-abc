@@ -619,6 +619,39 @@ async fn download_network_hit(
         .to_string())
 }
 
+/// Connects to another node by its full multiaddr (pasted from
+/// that node's Avanzado panel), dials it now, and persists it in
+/// bootstrap.txt so future launches reconnect automatically.
+#[tauri::command]
+async fn connect_to_node(
+    state: tauri::State<'_, AppState>,
+    address: String,
+) -> Result<String, String> {
+    use std::io::Write as _;
+    let trimmed = address.trim();
+    let addr: abc_network::Multiaddr = trimmed
+        .parse()
+        .map_err(|e| format!("dirección inválida: {e}"))?;
+    let root = state
+        .objects_root
+        .parent()
+        .ok_or_else(|| "app data path unavailable".to_string())?
+        .to_path_buf();
+    let path = root.join("bootstrap.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if !existing.lines().any(|line| line.trim() == trimmed) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{trimmed}").map_err(|e| e.to_string())?;
+    }
+    let handle = wait_node(&state).await?;
+    handle.dial(addr).await?;
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 fn own_public_key(state: tauri::State<'_, AppState>) -> String {
     state.identity.public_key_hex()
@@ -748,12 +781,21 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let node_cell: Arc<std::sync::Mutex<Option<Arc<NodeHandle>>>> =
                 Arc::new(std::sync::Mutex::new(None));
-            let bootstrap: Vec<_> = std::env::var("P2P_ABC_BOOTSTRAP")
+            let mut bootstrap: Vec<_> = std::env::var("P2P_ABC_BOOTSTRAP")
                 .unwrap_or_default()
                 .split(',')
                 .filter(|part| !part.trim().is_empty())
                 .filter_map(|part| part.trim().parse().ok())
                 .collect();
+            // Persisted bootstrap addresses (saved from the UI) are
+            // dialed on every launch too.
+            if let Ok(saved) = std::fs::read_to_string(root.join("bootstrap.txt")) {
+                for line in saved.lines() {
+                    if let Ok(addr) = line.trim().parse() {
+                        bootstrap.push(addr);
+                    }
+                }
+            }
             let pres_persisted = load_preservation_settings(&root);
             let quota_mb: Option<u64> = std::env::var("P2P_ABC_PRESERVATION_QUOTA_MB")
                 .ok()
@@ -846,6 +888,7 @@ pub fn run() {
             set_preservation_settings,
             dht_lookup,
             network_search_title,
+            connect_to_node,
             download_network_hit,
             own_public_key,
             sync_push
