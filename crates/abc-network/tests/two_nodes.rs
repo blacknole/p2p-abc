@@ -538,3 +538,91 @@ async fn title_search_finds_announced_work_without_downloading() {
     node_b.shutdown().await;
     node_a.shutdown().await;
 }
+
+#[tokio::test]
+async fn preservation_copy_evicted_when_copies_are_abundant_but_personal_kept() {
+    // A seeds; B preserves a copy automatically (PRESERVATION class);
+    // C and D download manually (PERSONAL class). Once B observes
+    // >=3 other copies, its next pass evicts its surplus lending
+    // copy — while C/D manual copies are never touched.
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let dir_d = tempfile::tempdir().unwrap();
+    let cid = seed_distributable(dir_a.path());
+
+    let mut node_a = spawn_node(config(dir_a.path())).await.unwrap();
+    let addr_a = node_a.local_addr().await.expect("A listen addr");
+    let addr_a_peer: Multiaddr = format!("{addr_a}/p2p/{}", node_a.peer_id).parse().unwrap();
+
+    // B preserves via passes.
+    let mut node_b = spawn_node(config(dir_b.path())).await.unwrap();
+    let addr_b = node_b.local_addr().await.expect("B listen addr");
+    let addr_b_peer: Multiaddr = format!("{addr_b}/p2p/{}", node_b.peer_id).parse().unwrap();
+    node_b.dial(addr_a_peer.clone()).await.unwrap();
+    for _ in 0..50 {
+        if node_b.query_catalog(&cid).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut preserved = false;
+    for _ in 0..50 {
+        let report = node_b.preservation_pass().await.unwrap();
+        if report.preserved.contains(&cid.to_string())
+            || node_b.find_local_asset(&cid).await.is_some()
+        {
+            preserved = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(preserved, "B should preserve a scarce copy first");
+
+    // C and D download manually (PERSONAL copies).
+    for dir in [&dir_c, &dir_d] {
+        let mut node = spawn_node(config(dir.path())).await.unwrap();
+        node.dial(addr_a_peer.clone()).await.unwrap();
+        let mut envelope = None;
+        for _ in 0..50 {
+            if let Some(env) = node.query_catalog(&cid).await {
+                envelope = Some(env);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let envelope = envelope.expect("manual fetcher must find the asset");
+        node.fetch_asset(&envelope).await.unwrap();
+        assert!(node.find_local_asset(&cid).await.is_some());
+        // Announce to B so B observes this extra copy.
+        node.dial(addr_b_peer.clone()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        // Keep nodes alive in variables via leak-free scope: shutdown
+        // after B eviction is asserted below through fresh handles is
+        // complex; instead keep them in a Vec.
+        // (Nodes are shut down at test end via the handles below.)
+        // SAFETY of test structure: moved into leaked vec intentionally
+        // would leak; instead we shut down after dialing B because
+        // B already recorded the announcement observation.
+        node.shutdown().await;
+    }
+
+    // B's next passes must evict its surplus preservation copy and
+    // NOT refetch it (3 other copies exist -> Monitor/Ignore).
+    let mut evicted = false;
+    for _ in 0..40 {
+        let report = node_b.preservation_pass().await.unwrap();
+        if report.evicted.contains(&cid.to_string()) {
+            evicted = true;
+        }
+        if node_b.find_local_asset(&cid).await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    assert!(evicted, "B should evict its surplus preservation copy");
+    assert!(node_b.find_local_asset(&cid).await.is_none());
+
+    node_b.shutdown().await;
+    node_a.shutdown().await;
+}

@@ -47,6 +47,11 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 /// time-dependent: an expired announcement is no longer evidence).
 pub const CATALOG_TTL_SECS: i64 = 24 * 60 * 60;
 
+/// Independent copies to keep of a scarce asset: preservation
+/// copies beyond this count are evicted (personal downloads are
+/// never evicted — see LibraryService::evict_preservation_copy).
+pub const PRESERVATION_TARGET_COPIES: usize = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogState {
@@ -143,6 +148,8 @@ pub struct PreservationPassReport {
     pub considered: usize,
     pub preserved: Vec<String>,
     pub skipped_quota: usize,
+    /// CIDs whose surplus preservation copies were evicted this pass.
+    pub evicted: Vec<String>,
 }
 
 enum NodeCommand {
@@ -159,6 +166,7 @@ enum NodeCommand {
     Fetch {
         envelope: ManifestEnvelope,
         title: Option<String>,
+        preservation: bool,
         reply: oneshot::Sender<Result<AssetId, String>>,
     },
     LocalAsset {
@@ -170,6 +178,14 @@ enum NodeCommand {
     },
     PreservationPass {
         reply: oneshot::Sender<Result<PreservationPassReport, String>>,
+    },
+    SetPreservationQuota {
+        bytes: Option<u64>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SetPreservationInterval {
+        secs: Option<u64>,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     DhtLookup {
         cid: Cid,
@@ -270,6 +286,7 @@ impl NodeHandle {
             .send(NodeCommand::Fetch {
                 envelope: envelope.clone(),
                 title: title.map(str::to_string),
+                preservation: false,
                 reply,
             })
             .await
@@ -327,6 +344,34 @@ impl NodeHandle {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("node dropped the preservation reply".to_string()),
             Err(_) => Err("preservation pass timed out".to_string()),
+        }
+    }
+
+    /// Updates the lent-space quota at runtime (None = unlimited).
+    pub async fn set_preservation_quota(&self, bytes: Option<u64>) -> Result<(), String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::SetPreservationQuota { bytes, reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(5), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the quota reply".to_string()),
+            Err(_) => Err("set preservation quota timed out".to_string()),
+        }
+    }
+
+    /// Enables/disables or retimes the automatic preservation pass.
+    pub async fn set_preservation_interval(&self, secs: Option<u64>) -> Result<(), String> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(NodeCommand::SetPreservationInterval { secs, reply })
+            .await
+            .map_err(|_| "node loop stopped".to_string())?;
+        match tokio::time::timeout(Duration::from_secs(5), response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("node dropped the interval reply".to_string()),
+            Err(_) => Err("set preservation interval timed out".to_string()),
         }
     }
 
@@ -491,6 +536,7 @@ fn libp2p_keypair(
 struct PendingFetch {
     envelope: ManifestEnvelope,
     title: Option<String>,
+    preservation: bool,
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
@@ -562,12 +608,20 @@ fn register_fetched(
     data: &[u8],
     stored: &abc_application::StoredObject,
     display_title: Option<&str>,
+    class: StorageClass,
 ) -> Result<AssetId, String> {
     if let Some(existing) = service
         .store()
         .find_asset_by_cid(&envelope.manifest.cid)
         .map_err(|e| e.to_string())?
     {
+        // Ensure the copy carries the class this fetch implies: a
+        // manual (user) download upgrades a preservation copy to
+        // PERSONAL, protecting it from eviction forever.
+        service
+            .store()
+            .add_storage_class(&envelope.manifest.cid, class, abc_library::now_secs())
+            .map_err(|e| e.to_string())?;
         return Ok(existing.id);
     }
     let now = abc_library::now_secs();
@@ -631,7 +685,7 @@ fn register_fetched(
     };
     service
         .store()
-        .create_asset(&asset, &object, &[StorageClass::Personal])
+        .create_asset(&asset, &object, &[class])
         .map_err(|e| e.to_string())?;
     // Persist the manifest blocks so later verification sweeps can
     // re-check partial content on this receiver too.
@@ -756,7 +810,7 @@ pub async fn spawn_node(
         let mut pending_dht: HashMap<libp2p::kad::QueryId, oneshot::Sender<Vec<PeerId>>> =
             HashMap::new();
         let mut dht_cooldowns: HashMap<Cid, std::time::Instant> = HashMap::new();
-        let preservation_quota = config.preservation_quota_bytes;
+        let mut preservation_quota = config.preservation_quota_bytes;
         let auto_sync_on_connect = config.auto_sync_on_connect;
         let mut auto_sync_last: HashMap<PeerId, std::time::Instant> = HashMap::new();
         let sync_passphrase = config.sync_passphrase.clone();
@@ -817,12 +871,12 @@ pub async fn spawn_node(
                                 }
                             }
                         }
-                        NodeCommand::Fetch { envelope, title, reply } => {
+                        NodeCommand::Fetch { envelope, title, preservation, reply } => {
                             let first_peer = swarm.connected_peers().next().cloned();
                             match first_peer {
                                 Some(peer) => {
                                     let id = swarm.behaviour_mut().transfer.send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
-                                    pending_fetches.insert(id, PendingFetch { envelope, title, reply });
+                                    pending_fetches.insert(id, PendingFetch { envelope, title, preservation, reply });
                                 }
                                 None => { let _ = reply.send(Err("not connected to any peer".to_string())); }
                             }
@@ -835,9 +889,44 @@ pub async fn spawn_node(
                                     catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 }
                                 let now = abc_library::now_secs();
-                                let used: u64 = node_service.store().list_storage_objects().map(|objects| objects.iter().map(|o| o.size_bytes).sum()).unwrap_or(0);
-                                let remaining = preservation_quota.map(|quota| quota.saturating_sub(used));
                                 let mut fresh_report = PreservationPassReport::default();
+                                // Evict surplus preservation copies FIRST:
+                                // redundant (>= target copies observed) or
+                                // over the lent-space quota, most-redundant
+                                // first. Personal/pinned copies never evict.
+                                let mut pres_used = node_service.preservation_used_bytes().unwrap_or(0);
+                                {
+                                    let own_key = node_identity.public_key_hex();
+                                    let mut candidates: Vec<(Cid, usize, u64)> = Vec::new();
+                                    if let Ok(objects) = node_service.store().list_storage_objects() {
+                                        for object in objects {
+                                            let classes = node_service.store().storage_classes(&object.cid).unwrap_or_default();
+                                            if !classes.contains(&StorageClass::Preservation)
+                                                || classes.contains(&StorageClass::Personal)
+                                                || classes.contains(&StorageClass::Pinned)
+                                            {
+                                                continue;
+                                            }
+                                            let copies = observations
+                                                .get(&object.cid)
+                                                .map(|map| map.keys().filter(|key| *key != &own_key).count())
+                                                .unwrap_or(0);
+                                            candidates.push((object.cid.clone(), copies, object.size_bytes));
+                                        }
+                                    }
+                                    candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+                                    for (cid, copies, size) in candidates {
+                                        let redundant = copies >= PRESERVATION_TARGET_COPIES;
+                                        let over_quota = preservation_quota.map(|quota| pres_used > quota).unwrap_or(false);
+                                        if (redundant || over_quota)
+                                            && node_service.evict_preservation_copy(&cid).unwrap_or(false)
+                                        {
+                                            fresh_report.evicted.push(cid.to_string());
+                                            pres_used = pres_used.saturating_sub(size);
+                                        }
+                                    }
+                                }
+                                let remaining = preservation_quota.map(|quota| quota.saturating_sub(pres_used));
                                 let mut queue: VecDeque<ManifestEnvelope> = VecDeque::new();
                                 for (cid, record) in catalog.clone() {
                                     if now > record.expires_at { continue; }
@@ -880,6 +969,20 @@ pub async fn spawn_node(
                                 kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
                                 finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
                             }
+                        }
+                        NodeCommand::SetPreservationQuota { bytes, reply } => {
+                            preservation_quota = bytes;
+                            let _ = reply.send(Ok(()));
+                        }
+                        NodeCommand::SetPreservationInterval { secs, reply } => {
+                            ticker = secs
+                                .filter(|s| *s > 0)
+                                .map(|s| tokio::time::interval(Duration::from_secs(s.max(1))));
+                            if let Some(active) = ticker.as_mut() {
+                                // Skip the immediate first tick, like at startup.
+                                active.tick().await;
+                            }
+                            let _ = reply.send(Ok(()));
                         }
                         NodeCommand::DhtLookup { cid, reply } => {
                             let cooled = dht_cooldowns
@@ -1165,7 +1268,7 @@ pub async fn spawn_node(
                                     Message::Response { request_id, response } => {
                                         if let Some(pending) = pending_fetches.remove(&request_id) {
                                             let is_preservation = preservation_request == Some(request_id);
-                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref());
+                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref(), pending.preservation);
                                             if is_preservation {
                                                 preservation_request = None;
                                                 if result.is_ok() {
@@ -1250,6 +1353,7 @@ fn kick_preservation_fetch(
         PendingFetch {
             envelope,
             title: None,
+            preservation: true,
             reply,
         },
     );
@@ -1394,6 +1498,7 @@ fn complete_fetch(
     envelope: &ManifestEnvelope,
     response: &TransferResponse,
     title: Option<&str>,
+    preservation: bool,
 ) -> Result<AssetId, String> {
     use abc_protocol::TransferResponseKind;
     let data = match &response.kind {
@@ -1430,7 +1535,18 @@ fn complete_fetch(
         .objects()
         .put_verified(&data)
         .map_err(|e| e.to_string())?;
-    register_fetched(service, envelope, &data, &stored, title)
+    register_fetched(
+        service,
+        envelope,
+        &data,
+        &stored,
+        title,
+        if preservation {
+            StorageClass::Preservation
+        } else {
+            StorageClass::Personal
+        },
+    )
 }
 
 #[cfg(test)]

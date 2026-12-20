@@ -179,6 +179,11 @@ pub trait LibraryStore: Send + Sync {
     fn set_verification(&self, cid: &Cid, status: VerificationStatus, at: i64) -> PortResult<()>;
     fn add_storage_class(&self, cid: &Cid, class: StorageClass, at: i64) -> PortResult<()>;
     fn storage_classes(&self, cid: &Cid) -> PortResult<Vec<StorageClass>>;
+    /// Deletes one asset row (children cascade per schema).
+    fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()>;
+    /// Deletes a storage object and its class/block rows. Callers
+    /// must ensure no digital_assets row references the CID first.
+    fn delete_storage_object(&self, cid: &Cid) -> PortResult<()>;
 
     // Library items, progress, annotations
     fn get_library_item(&self, work_id: &WorkId) -> PortResult<Option<LibraryItem>>;

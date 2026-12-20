@@ -912,6 +912,48 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
 
     /// Explicit distribution consent gate (ADR-012): never implied by
     /// import or possession; publishing also needs permitting rights.
+    /// Bytes currently held as lending/preservation copies (objects
+    /// whose classes include PRESERVATION). This is the usage the
+    /// user's lent-space quota refers to — personal downloads never
+    /// count against it.
+    pub fn preservation_used_bytes(&self) -> ServiceResult<u64> {
+        let mut total: u64 = 0;
+        for object in self.store.list_storage_objects()? {
+            if self
+                .store
+                .storage_classes(&object.cid)?
+                .contains(&StorageClass::Preservation)
+            {
+                total += object.size_bytes;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Evicts one preservation-only copy: deletes its asset rows,
+    /// storage object and file, returning the freed bytes. Returns
+    /// `Ok(false)` without touching anything when the CID is not a
+    /// preservation-only copy (user-downloaded PERSONAL or PINNED
+    /// copies are never evicted) or does not exist.
+    pub fn evict_preservation_copy(&self, cid: &Cid) -> ServiceResult<bool> {
+        let classes = self.store.storage_classes(cid)?;
+        if !classes.contains(&StorageClass::Preservation)
+            || classes.contains(&StorageClass::Personal)
+            || classes.contains(&StorageClass::Pinned)
+        {
+            return Ok(false);
+        }
+        let Some(object) = self.store.get_storage_object(cid)? else {
+            return Ok(false);
+        };
+        while let Some(asset) = self.store.find_asset_by_cid(cid)? {
+            self.store.delete_asset(&asset.id)?;
+        }
+        self.store.delete_storage_object(cid)?;
+        self.objects.remove_object(&object.file_path)?;
+        Ok(true)
+    }
+
     pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
         self.get_asset(asset_id)?;
         Ok(self.store.set_distribution_consent(&asset_id, consent)?)

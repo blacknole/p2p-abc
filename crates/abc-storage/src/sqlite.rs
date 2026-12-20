@@ -1215,6 +1215,45 @@ impl LibraryStore for SqliteLibrary {
         )
     }
 
+    fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()> {
+        let conn = lock(&self.conn)?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM digital_assets WHERE id = ?1",
+                [asset_id.to_string()],
+            )
+            .map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!("asset {asset_id}")));
+        }
+        Ok(())
+    }
+
+    fn delete_storage_object(&self, cid: &Cid) -> PortResult<()> {
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM content_blocks WHERE asset_cid = ?1",
+            [cid.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM storage_object_classes WHERE cid = ?1",
+            [cid.to_string()],
+        )
+        .map_err(db_err)?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM storage_objects WHERE cid = ?1",
+                [cid.to_string()],
+            )
+            .map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!("storage object {cid}")));
+        }
+        tx.commit().map_err(db_err)
+    }
+
     fn get_library_item(&self, work_id: &WorkId) -> PortResult<Option<LibraryItem>> {
         let conn = lock(&self.conn)?;
         Ok(query_all(
