@@ -79,6 +79,9 @@ struct RelayServerBehaviour {
     relay: libp2p::relay::Behaviour,
     identify: libp2p::identify::Behaviour,
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
+    tracker: libp2p::request_response::Behaviour<
+        abc_network::codec::CborCodec<abc_protocol::TrackerRequest, abc_protocol::TrackerResponse>,
+    >,
 }
 
 /// Rendezvous/relay server mode: a reachable node that strangers
@@ -118,6 +121,14 @@ async fn run_relay_server(args: &[String]) {
             kad.set_mode(Some(libp2p::kad::Mode::Server));
             RelayServerBehaviour {
                 relay: libp2p::relay::Behaviour::new(peer_id, libp2p::relay::Config::default()),
+                tracker: libp2p::request_response::Behaviour::new(
+                    [(
+                        libp2p::StreamProtocol::new(abc_protocol::TRACKER_PROTOCOL),
+                        libp2p::request_response::ProtocolSupport::Full,
+                    )],
+                    libp2p::request_response::Config::default()
+                        .with_request_timeout(Duration::from_secs(10)),
+                ),
                 identify: libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
                     "/abc/1.0.0".to_string(),
                     key.public(),
@@ -137,6 +148,11 @@ async fn run_relay_server(args: &[String]) {
             &abc_network::node::RENDEZVOUS_KEY.to_vec(),
         ));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    // Tracker registrations: peer -> (addrs, titles, last seen).
+    let mut registrations: std::collections::HashMap<
+        libp2p::PeerId,
+        (Vec<String>, Vec<String>, tokio::time::Instant),
+    > = std::collections::HashMap::new();
     loop {
         tokio::select! {
             event = swarm.select_next_some() => {
@@ -144,6 +160,73 @@ async fn run_relay_server(args: &[String]) {
                     libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
                         println!("READY peer_id={peer_id} listen={address}/p2p/{peer_id}");
                         let _ = std::io::stdout().flush();
+                    }
+                    libp2p::swarm::SwarmEvent::Behaviour(
+                        RelayServerBehaviourEvent::Tracker(ev),
+                    ) => {
+                        use libp2p::request_response::Message;
+                        if let libp2p::request_response::Event::Message {
+                            peer,
+                            message,
+                            ..
+                        } = ev
+                        {
+                            match message {
+                                Message::Request {
+                                    request,
+                                    channel,
+                                    ..
+                                } => {
+                                    let response = match request.kind {
+                                        abc_protocol::TrackerRequestKind::Register {
+                                            addrs,
+                                            titles,
+                                        } => {
+                                            eprintln!(
+                                                "tracker: register peer={peer} addrs={addrs:?} titles={titles:?}"
+                                            );
+                                            registrations.insert(
+                                                peer,
+                                                (addrs, titles, tokio::time::Instant::now()),
+                                            );
+                                            abc_protocol::TrackerResponse::ack()
+                                        }
+                                        abc_protocol::TrackerRequestKind::Query { text } => {
+                                            registrations.retain(|_, (_, _, at)| {
+                                                at.elapsed() < Duration::from_secs(180)
+                                            });
+                                            let needle = text.to_lowercase();
+                                            let hits: Vec<abc_protocol::TrackerHit> = registrations
+                                                .iter()
+                                                .filter(|(_, (_, titles, _))| {
+                                                    titles
+                                                        .iter()
+                                                        .any(|title| title.to_lowercase().contains(&needle))
+                                                })
+                                                .take(abc_protocol::MAX_TRACKER_HITS)
+                                                .map(|(peer_id, (addrs, titles, _))| {
+                                                    abc_protocol::TrackerHit {
+                                                        peer_id: peer_id.to_string(),
+                                                        addrs: addrs.clone(),
+                                                        titles: titles.clone(),
+                                                    }
+                                                })
+                                                .collect();
+                                            eprintln!(
+                                                "tracker: query text={text:?} hits={}",
+                                                hits.len()
+                                            );
+                                            abc_protocol::TrackerResponse::hits(hits)
+                                        }
+                                    };
+                                    let _ = swarm
+                                        .behaviour_mut()
+                                        .tracker
+                                        .send_response(channel, response);
+                                }
+                                Message::Response { .. } => {}
+                            }
+                        }
                     }
                     libp2p::swarm::SwarmEvent::Behaviour(ev) => {
                         eprintln!("relay-server event: {ev:?}");
