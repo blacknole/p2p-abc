@@ -904,7 +904,10 @@ fn send_tracker_register(
             }
         }
     }
-    if addrs.is_empty() && titles.is_empty() {
+    if titles.is_empty() {
+        // Nothing to announce for title discovery; skipping also
+        // prevents a transiently empty computation from wiping this
+        // node's previous (title-bearing) registration at trackers.
         return;
     }
     let request = TrackerRequest::register(addrs, titles);
@@ -1485,6 +1488,23 @@ pub async fn spawn_node(
                         &mut last_tracker_register,
                         true,
                     );
+                    // Re-dial bootstrap addresses whose peer is not
+                    // currently connected: a transiently failed first
+                    // dial (e.g. the relay was saturated during a
+                    // launch burst) must not isolate the node forever.
+                    // kad.bootstrap() alone does not re-dial peers that
+                    // never made it into the routing table.
+                    for addr in &bootstrap_addrs {
+                        let peer = addr.iter().filter_map(|proto| match proto {
+                            libp2p::multiaddr::Protocol::P2p(peer) => Some(peer),
+                            _ => None,
+                        }).last();
+                        if let Some(peer) = peer {
+                            if !swarm.is_connected(&peer) {
+                                let _ = swarm.dial(addr.clone());
+                            }
+                        }
+                    }
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
                 event = swarm.select_next_some() => {
