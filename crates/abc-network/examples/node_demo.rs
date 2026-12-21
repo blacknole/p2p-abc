@@ -189,15 +189,24 @@ async fn run_relay_server(args: &[String]) {
                                             eprintln!(
                                                 "tracker: register peer={peer} addrs={addrs:?} titles={titles:?}"
                                             );
-                                            registrations.insert(
-                                                peer,
-                                                (addrs, titles, tokio::time::Instant::now()),
-                                            );
+                                            let now = tokio::time::Instant::now();
+                                            match registrations.get_mut(&peer) {
+                                                Some((_, old_titles, at))
+                                                    if titles.is_empty() && !old_titles.is_empty() =>
+                                                {
+                                                    // Never let a title-less
+                                                    // refresh erase a good entry.
+                                                    *at = now;
+                                                }
+                                                _ => {
+                                                    registrations.insert(peer, (addrs, titles, now));
+                                                }
+                                            }
                                             abc_protocol::TrackerResponse::ack()
                                         }
                                         abc_protocol::TrackerRequestKind::Query { text } => {
                                             registrations.retain(|_, (_, _, at)| {
-                                                at.elapsed() < Duration::from_secs(180)
+                                                at.elapsed() < Duration::from_secs(900)
                                             });
                                             let needle = text.to_lowercase();
                                             let hits: Vec<abc_protocol::TrackerHit> = registrations
