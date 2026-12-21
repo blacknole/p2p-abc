@@ -59,7 +59,7 @@ struct PersistedPreservation {
 
 fn preservation_defaults() -> PersistedPreservation {
     PersistedPreservation {
-        quota_bytes: Some(512 * 1024 * 1024),
+        quota_bytes: Some(10 * 1024 * 1024 * 1024),
         interval_secs: Some(60),
         enabled: true,
     }
