@@ -90,3 +90,22 @@ derived from the Ed25519 peer ids) and `P2P_ABC_AUTO_SYNC` on both
 sides, the fresh PC received the demo work metadata on connect —
 title present, 0 assets (metadata-only, no fetch). NAS node stopped
 afterwards; data remains in `node-nas-verify/`.
+
+## First contact: connect codes
+
+A node address can be shared as a short `P2P-XXXX-…` code instead of
+the full multiaddr: binary multiaddr + CRC-16 checksum, base32
+grouped in fours (`abc-network/src/connect_code.rs`). This is
+encoding, not encryption — addresses/peer ids are public rendezvous
+information; the checksum exists to catch transcription errors when
+the code is typed or dictated. Codes are accepted wherever a node
+address is entered (shell «Conectar» field, persisted
+`bootstrap.txt`, `node_demo --connect`); the canonical multiaddr is
+what gets persisted. The desktop node listens on fixed TCP 4001 by
+default (ephemeral fallback when busy) so its address/code stay
+stable across launches. Verified 21/12/2026 with three local
+processes (relay server + seeder + external searcher): the searcher,
+given only the relay's code, discovered the seeder through the
+tracker rendezvous and downloaded the document; a one-character
+typo in the code is rejected by the checksum. Once connected, nodes
+keep finding each other without the code (mDNS, DHT, tracker).

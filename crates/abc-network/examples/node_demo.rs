@@ -159,6 +159,10 @@ async fn run_relay_server(args: &[String]) {
                 match event {
                     libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
                         println!("READY peer_id={peer_id} listen={address}/p2p/{peer_id}");
+                        let full: Multiaddr = format!("{address}/p2p/{peer_id}")
+                            .parse()
+                            .expect("listen address must be a multiaddr");
+                        println!("CONNECT_CODE={}", abc_network::encode_connect_code(&full));
                         let _ = std::io::stdout().flush();
                     }
                     libp2p::swarm::SwarmEvent::Behaviour(
@@ -267,7 +271,10 @@ async fn main() {
         .map(|value| value.parse().expect("--listen must be a multiaddr"));
     let bootstrap: Vec<Multiaddr> = arg_values(&args, "--connect")
         .iter()
-        .map(|value| value.parse().expect("--connect must be a multiaddr"))
+        .map(|value| {
+            abc_network::parse_node_address(value)
+                .expect("--connect must be a multiaddr or P2P code")
+        })
         .collect();
 
     let mut node = spawn_node(NodeConfig {
@@ -291,10 +298,16 @@ async fn main() {
     .expect("spawn node");
     let local = node.local_addr().await;
     match &local {
-        Some(addr) => println!(
-            "READY peer_id={} listen={addr}/p2p/{}",
-            node.peer_id, node.peer_id
-        ),
+        Some(addr) => {
+            println!(
+                "READY peer_id={} listen={addr}/p2p/{}",
+                node.peer_id, node.peer_id
+            );
+            let full: Multiaddr = format!("{addr}/p2p/{}", node.peer_id)
+                .parse()
+                .expect("local address must be a multiaddr");
+            println!("CONNECT_CODE={}", abc_network::encode_connect_code(&full));
+        }
         None => println!("READY peer_id={} listen=unknown", node.peer_id),
     }
     let _ = std::io::stdout().flush();

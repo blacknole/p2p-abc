@@ -205,6 +205,19 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   deferred by the owner (backend retained). CI matrices drop macOS:
   Linux primary, Windows secondary, macOS later (owner decision).
 
+- [x] **Connect codes for first contact (`P2P-XXXX-…`)** (21/12/2026):
+  `abc_network::encode_connect_code` / `decode_connect_code` /
+  `parse_node_address` (binary multiaddr + CRC-16 checksum, base32
+  grouped in fours; encoding, not encryption — addresses are public
+  rendezvous data, the checksum catches transcription errors). The
+  shell connect field, `bootstrap.txt` loading and `node_demo
+  --connect` accept a code or a full address (canonical multiaddr
+  is persisted); the shell shows its own code in Avanzado and now
+  listens on fixed port 4001 with ephemeral fallback. Verified with
+  three local processes: a searcher knowing only the relay's code
+  discovered the seeder via the tracker and downloaded; a mistyped
+  code is rejected by checksum.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
