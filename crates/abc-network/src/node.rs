@@ -27,10 +27,9 @@ use abc_library::SyncReport;
 use abc_metadata::{verify_envelope, ManifestEnvelope};
 use abc_preservation::{assess, Decision, PreservationInput};
 use abc_protocol::{
-    CatalogRequest, CatalogResponse, CatalogTitleHit, SyncRequest, SyncResponse, TrackerHit,
-    TrackerRequest, TrackerRequestKind, TrackerResponse, TrackerResponseKind, TransferRequest,
-    TransferResponse, CATALOG_PROTOCOL, MAX_TITLE_RESULTS, SYNC_PROTOCOL, TRACKER_PROTOCOL,
-    TRANSFER_PROTOCOL,
+    CatalogRequest, CatalogResponse, CatalogTitleHit, SyncRequest, SyncResponse, TrackerRequest,
+    TrackerRequestKind, TrackerResponse, TrackerResponseKind, TransferRequest, TransferResponse,
+    CATALOG_PROTOCOL, MAX_TITLE_RESULTS, SYNC_PROTOCOL, TRACKER_PROTOCOL, TRANSFER_PROTOCOL,
 };
 use abc_storage::{cid_for_bytes, sha256_hex, FileObjectStore, LocalIdentity, SqliteLibrary};
 use futures::StreamExt;
@@ -757,6 +756,12 @@ struct PendingTrackerSearch {
     reply: Option<oneshot::Sender<Vec<TrackerPeerHit>>>,
     remaining: usize,
     hits: Vec<TrackerPeerHit>,
+}
+
+fn decrement_tracker_search(pending: &mut Option<PendingTrackerSearch>) {
+    if let Some(search) = pending.as_mut() {
+        search.remaining = search.remaining.saturating_sub(1);
+    }
 }
 
 fn finish_tracker_search(pending: &mut Option<PendingTrackerSearch>) {
@@ -1552,13 +1557,11 @@ pub async fn spawn_node(
                                         }
                                     }
                                 },
-                                request_response::Event::OutboundFailure { request_id, .. } => {
-                                    if tracker_request_ids.remove(&request_id) {
-                                        if let Some(search) = pending_tracker_search.as_mut() {
-                                            search.remaining = search.remaining.saturating_sub(1);
-                                        }
-                                        finish_tracker_search(&mut pending_tracker_search);
-                                    }
+                                request_response::Event::OutboundFailure { request_id, .. }
+                                    if tracker_request_ids.remove(&request_id) =>
+                                {
+                                    decrement_tracker_search(&mut pending_tracker_search);
+                                    finish_tracker_search(&mut pending_tracker_search);
                                 }
                                 _ => {}
                             }
