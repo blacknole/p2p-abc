@@ -783,12 +783,14 @@ struct PendingTitleSearch {
     reply: Option<oneshot::Sender<Vec<NetworkTitleHit>>>,
     remaining: usize,
     hits: Vec<NetworkTitleHit>,
+    started: tokio::time::Instant,
 }
 
 struct PendingTrackerSearch {
     reply: Option<oneshot::Sender<Vec<TrackerPeerHit>>>,
     remaining: usize,
     hits: Vec<TrackerPeerHit>,
+    started: tokio::time::Instant,
 }
 
 fn decrement_tracker_search(pending: &mut Option<PendingTrackerSearch>) {
@@ -1117,6 +1119,10 @@ pub async fn spawn_node(
             // republication happens after one full interval.
             ticker.tick().await;
         }
+        // 1 s ticker that expires aggregations (title/tracker
+        // searches) with partial hits instead of all-or-nothing.
+        let mut expiry_ticker = tokio::time::interval(Duration::from_secs(1));
+        expiry_ticker.tick().await;
         let mut catalog: HashMap<Cid, CatalogRecord> =
             local_envelopes(&node_service, &node_identity)
                 .into_iter()
@@ -1201,6 +1207,7 @@ pub async fn spawn_node(
                                         reply: Some(reply),
                                         remaining: peers.len(),
                                         hits: Vec::new(),
+                                        started: tokio::time::Instant::now(),
                                     });
                                     for peer in peers {
                                         let id = swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::query_title(&text));
@@ -1392,6 +1399,7 @@ pub async fn spawn_node(
                                         reply: Some(reply),
                                         remaining: peers.len(),
                                         hits: Vec::new(),
+                                        started: tokio::time::Instant::now(),
                                     });
                                     for peer in peers {
                                         let id = swarm.behaviour_mut().tracker.send_request(&peer, TrackerRequest::query(&text));
@@ -1464,6 +1472,30 @@ pub async fn spawn_node(
                     let _ = internal_cmd_tx
                         .send(NodeCommand::PreservationPass { reply })
                         .await;
+                }
+                _expiry_tick = expiry_ticker.tick() => {
+                    // Aggregation deadlines: reply with the hits
+                    // collected so far instead of letting the caller's
+                    // timeout discard everything when one slow peer
+                    // (of many) has not answered yet. Under load, a
+                    // fan-out to dozens of peers routinely exceeds
+                    // the caller timeout even though e.g. the relay
+                    // already answered with usable hits (big-stress
+                    // runs: relay logged hits=14 while seekers saw
+                    // zero after 50 retries).
+                    let now = tokio::time::Instant::now();
+                    if let Some(search) = pending_tracker_search.as_mut() {
+                        if now.duration_since(search.started) >= Duration::from_secs(12) {
+                            search.remaining = 0;
+                        }
+                    }
+                    finish_tracker_search(&mut pending_tracker_search);
+                    if let Some(search) = pending_title_search.as_mut() {
+                        if now.duration_since(search.started) >= Duration::from_secs(12) {
+                            search.remaining = 0;
+                        }
+                    }
+                    finish_title_search(&mut pending_title_search);
                 }
                 _republish_tick = async {
                     match republish_ticker.as_mut() {
