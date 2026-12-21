@@ -98,7 +98,32 @@ async fn run_relay_server(args: &[String]) {
     let secs: u64 = arg_value(args, "--secs")
         .and_then(|v| v.parse().ok())
         .unwrap_or(3600);
-    let keypair = libp2p::identity::Keypair::generate_ed25519();
+    // Optional persistent identity: with --data-dir, the relay
+    // keypair is loaded from (or saved to)
+    // <data-dir>/relay-identity.key so the PeerId — and therefore
+    // every bootstrap address/code clients persisted — stays stable
+    // across restarts. The file holds the private key; keep its
+    // permissions tight and the volume/disk trusted (demo relay).
+    let keypair = match arg_value(args, "--data-dir") {
+        Some(dir) => {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("create relay data dir");
+            let path = dir.join("relay-identity.key");
+            match std::fs::read(&path) {
+                Ok(bytes) => libp2p::identity::Keypair::from_protobuf_encoding(&bytes)
+                    .expect("relay identity file must contain a valid keypair"),
+                Err(_) => {
+                    let keypair = libp2p::identity::Keypair::generate_ed25519();
+                    let encoded = keypair
+                        .to_protobuf_encoding()
+                        .expect("encode relay identity");
+                    std::fs::write(&path, encoded).expect("write relay identity file");
+                    keypair
+                }
+            }
+        }
+        None => libp2p::identity::Keypair::generate_ed25519(),
+    };
     let peer_id = keypair.public().to_peer_id();
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
@@ -129,6 +154,12 @@ async fn run_relay_server(args: &[String]) {
                     libp2p::relay::Config {
                         max_reservations: 4096,
                         max_reservations_per_peer: 16,
+                        // Default per-circuit caps (128 KiB / short
+                        // duration) assume hole-punching circuits; a
+                        // rendezvous relay also carrying real asset
+                        // transfers needs far more headroom.
+                        max_circuit_bytes: 1 << 32,
+                        max_circuit_duration: Duration::from_secs(3600),
                         ..Default::default()
                     },
                 ),
