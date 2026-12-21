@@ -218,6 +218,20 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   discovered the seeder via the tracker and downloaded; a mistyped
   code is rejected by checksum.
 
+- [x] **Docker stress test 40+40 + discovery robustness fixes**
+  (21/12/2026, local branch): all-in-Docker run (1 relay/tracker +
+  40 seeders + 40 seekers knowing only the relay's connect code;
+  image `FROM scratch` + musl `node_demo`). Baseline: 16/40
+  downloads (16 zero-hit start races, 8 fetch panics). Fixes from
+  the findings: `search_by_title` waits ≤15 s for the first peer;
+  whole-fetch retries ×3 with pauses; tracker registrations
+  throttled to 30 s; republish/bootstrap tick defaults to 60 s
+  (retries transiently failed first dials, refreshes tracker
+  entries inside their TTL); transfer refusals retry the next peer
+  like connection failures. Final run: **40/40 downloaded, 0
+  zero-hits, 0 panics** (avg 25.8 peers reached per seeker,
+  ~7.9 MB RAM per container at peak snapshot, ~450 MB total).
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).

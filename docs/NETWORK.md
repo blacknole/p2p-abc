@@ -109,3 +109,25 @@ given only the relay's code, discovered the seeder through the
 tracker rendezvous and downloaded the document; a one-character
 typo in the code is rejected by the checksum. Once connected, nodes
 keep finding each other without the code (mDNS, DHT, tracker).
+
+## Docker stress test (40 seeders + 40 seekers, 21/12/2026)
+
+All-in-Docker run (image `FROM scratch` + musl-static `node_demo`,
+one bridge network): a relay/tracker container, 40 seeders
+importing the demo document and registering via the tracker, and
+40 seekers launched knowing **only the relay's connect code**;
+each seeker discovers seeders through the tracker, downloads the
+document and exits. Iterations: baseline 16/40 downloads (16
+zero-hit races — search started before the bootstrap dial landed
+under load — and 8 fetch aborts); after wait-for-first-peer +
+whole-fetch retries + registration throttling, 37/40 (3 seekers
+isolated by a transiently failed first dial with no bootstrap
+retry); after defaulting the bootstrap tick to 60 s, 34/40 (6
+aborts where one peer's transfer refusal ended the fetch); after
+refusal-retry, **40/40 downloads, 0 zero-hits, 0 panics** — avg
+25.8 peers reached per seeker (min 13), ≈7.9 MB RAM per container
+in the peak snapshot (~450 MB for 81 containers). The demo
+document is 51 bytes and identical in every seeder: this stresses
+discovery/connection scaling, not bandwidth or unique-content
+serving. Harness kept outside the repo (`/tmp/opencode/docker-stress/`:
+`Dockerfile` + `run-stress.sh`); only the robustness fixes merged.

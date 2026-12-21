@@ -284,6 +284,15 @@ impl NodeHandle {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        // Under load the bootstrap dial may still be in flight when
+        // a search starts (e.g. right after launch): give the first
+        // connection a chance to land instead of failing instantly
+        // with zero peers. Bounded so a peerless node still answers.
+        let mut waited = Duration::ZERO;
+        while self.connected_peers().await == 0 && waited < Duration::from_secs(15) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            waited += Duration::from_millis(500);
+        }
         let mut hits = self.query_title_round(text).await;
         if !hits.is_empty() {
             return hits;
@@ -386,6 +395,30 @@ impl NodeHandle {
     /// with `title` (the announcing node's claimed title from a
     /// user-driven search) instead of the generic received label.
     pub async fn fetch_asset_with_title(
+        &self,
+        envelope: &ManifestEnvelope,
+        title: Option<&str>,
+    ) -> Result<AssetId, String> {
+        // One pass tries every connected peer once; under burst
+        // load (many simultaneous dials and fetches) every attempt
+        // can fail transiently while peers are saturated. Retry the
+        // whole fetch a few times with a pause before giving up.
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            match self.fetch_asset_with_title_once(envelope, title).await {
+                Ok(asset_id) => return Ok(asset_id),
+                Err(error) => {
+                    last_err = error;
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn fetch_asset_with_title_once(
         &self,
         envelope: &ManifestEnvelope,
         title: Option<&str>,
@@ -836,14 +869,26 @@ fn local_envelopes(service: &Service, identity: &LocalIdentity) -> Vec<ManifestE
 /// Announces this node's listen addresses (direct + relayed when
 /// reserved) and held titles to every connected peer's tracker
 /// (usually a no-op on plain nodes, which answer empty hits).
-/// Re-sent on connect, on relay reservation, and on republish
-/// ticks so trackers always have fresh entries.
+/// Re-sent on connect (throttled to one broadcast per 30 s, so
+/// mesh growth does not make tracker chatter quadratic), on relay
+/// reservation, and on republish ticks so trackers stay fresh.
 fn send_tracker_register(
     swarm: &mut Swarm<AbcBehaviour>,
     service: &Service,
     identity: &LocalIdentity,
     relayed: Option<&Multiaddr>,
+    last_register: &mut Option<tokio::time::Instant>,
+    force: bool,
 ) {
+    let now = tokio::time::Instant::now();
+    if !force {
+        if let Some(last) = *last_register {
+            if now.duration_since(last) < Duration::from_secs(30) {
+                return;
+            }
+        }
+    }
+    *last_register = Some(now);
     let mut addrs: Vec<String> = swarm.listeners().map(|a| a.to_string()).collect();
     if let Some(relayed) = relayed {
         let text = relayed.to_string();
@@ -1057,9 +1102,13 @@ pub async fn spawn_node(
             // Skip the immediate first tick: run after one full interval.
             ticker.tick().await;
         }
-        let mut republish_ticker = config
-            .kad_republish_interval_secs
-            .map(|secs| tokio::time::interval(Duration::from_secs(secs.max(1))));
+        // Default 60 s when unset: the tick re-dials bootstrap/routing
+        // peers (so a transiently failed first dial is retried instead
+        // of isolating the node), refreshes Kad provider records, and
+        // re-registers with trackers well inside their TTL.
+        let mut republish_ticker = Some(tokio::time::interval(Duration::from_secs(
+            config.kad_republish_interval_secs.unwrap_or(60).max(1),
+        )));
         if let Some(ticker) = republish_ticker.as_mut() {
             // Records are already provided at startup; first
             // republication happens after one full interval.
@@ -1082,6 +1131,7 @@ pub async fn spawn_node(
         let mut tracker_request_ids: std::collections::HashSet<OutboundRequestId> =
             std::collections::HashSet::new();
         let mut relayed_addr: Option<Multiaddr> = None;
+        let mut last_tracker_register: Option<tokio::time::Instant> = None;
         let mut title_request_ids: std::collections::HashSet<OutboundRequestId> =
             std::collections::HashSet::new();
         let mut pending_fetches: HashMap<OutboundRequestId, PendingFetch> = HashMap::new();
@@ -1432,6 +1482,8 @@ pub async fn spawn_node(
                         &node_service,
                         &node_identity,
                         relayed_addr.as_ref(),
+                        &mut last_tracker_register,
+                        true,
                     );
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
@@ -1448,6 +1500,8 @@ pub async fn spawn_node(
                                     &node_service,
                                     &node_identity,
                                     relayed_addr.as_ref(),
+                                    &mut last_tracker_register,
+                                    true,
                                 );
                             }
                             let _ = addr_tx.send(Some(address));
@@ -1466,6 +1520,8 @@ pub async fn spawn_node(
                                 &node_service,
                                 &node_identity,
                                 relayed_addr.as_ref(),
+                                &mut last_tracker_register,
+                                false,
                             );
                             // Auto-sync (opt-in): push once to a newly
                             // connected *paired* peer. Trust is decided
@@ -1710,53 +1766,79 @@ pub async fn spawn_node(
                                     Message::Response { request_id, response } => {
                                         if let Some(pending) = pending_fetches.remove(&request_id) {
                                             let is_preservation = preservation_request == Some(request_id);
-                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref(), pending.preservation);
-                                            if is_preservation {
-                                                preservation_request = None;
-                                                if result.is_ok() {
-                                                    preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
+                                            // A refusal means this peer does not hold the asset
+                                            // (e.g. a plain node picked first): try the next
+                                            // untried peer instead of failing the whole fetch,
+                                            // mirroring the OutboundFailure retry below.
+                                            let refused = matches!(
+                                                response.kind,
+                                                abc_protocol::TransferResponseKind::Error { .. }
+                                            );
+                                            let retry_peer = if refused {
+                                                swarm
+                                                    .connected_peers()
+                                                    .find(|peer| !pending.tried.contains(peer))
+                                                    .cloned()
+                                            } else {
+                                                None
+                                            };
+                                            let mut pending = pending;
+                                            if let Some(next_peer) = retry_peer {
+                                                pending.tried.push(next_peer);
+                                                let new_id = swarm.behaviour_mut().transfer.send_request(&next_peer, TransferRequest::get_asset(&pending.envelope.manifest.cid));
+                                                if is_preservation {
+                                                    preservation_request = Some(new_id);
                                                 }
-                                            }
-                                            let fetched_asset_id = result.as_ref().ok().copied();
-                                            let fetched_ok = fetched_asset_id.is_some();
-                                            let _ = pending.reply.send(result);
-                                            if fetched_ok {
-                                                // Announce the new copy to peers
-                                                // already connected (e.g. via an
-                                                // mDNS mesh formed before the
-                                                // download): without this they
-                                                // would not learn we hold it
-                                                // until a reconnect/republish.
-                                                // Sign our own envelope for this
-                                                // asset: receivers count copies
-                                                // by distinct signer keys, so
-                                                // re-announcing the source's
-                                                // envelope would not register
-                                                // as an independent copy.
-                                                if let Some(asset_id) = fetched_asset_id {
-                                                    if let Ok(own_envelope) = node_service.create_signed_manifest(
-                                                        &*node_identity,
-                                                        pending.envelope.manifest.work_id,
-                                                        asset_id,
-                                                    ) {
-                                                        catalog.insert(
-                                                            own_envelope.manifest.cid.clone(),
-                                                            CatalogRecord::new(
-                                                                own_envelope.clone(),
-                                                                abc_library::now_secs(),
-                                                                false,
-                                                            ),
-                                                        );
-                                                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&own_envelope.manifest.cid.as_str().as_bytes().to_vec()));
-                                                        for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
-                                                            swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(own_envelope.clone()));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if is_preservation {
-                                                kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
-                                                finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                                pending_fetches.insert(new_id, pending);
+                                            } else {
+                                                                                            let result = complete_fetch(&node_service, &pending.envelope, &response, pending.title.as_deref(), pending.preservation);
+                                                                                            if is_preservation {
+                                                                                                preservation_request = None;
+                                                                                                if result.is_ok() {
+                                                                                                    preservation_report.preserved.push(pending.envelope.manifest.cid.to_string());
+                                                                                                }
+                                                                                            }
+                                                                                            let fetched_asset_id = result.as_ref().ok().copied();
+                                                                                            let fetched_ok = fetched_asset_id.is_some();
+                                                                                            let _ = pending.reply.send(result);
+                                                                                            if fetched_ok {
+                                                                                                // Announce the new copy to peers
+                                                                                                // already connected (e.g. via an
+                                                                                                // mDNS mesh formed before the
+                                                                                                // download): without this they
+                                                                                                // would not learn we hold it
+                                                                                                // until a reconnect/republish.
+                                                                                                // Sign our own envelope for this
+                                                                                                // asset: receivers count copies
+                                                                                                // by distinct signer keys, so
+                                                                                                // re-announcing the source's
+                                                                                                // envelope would not register
+                                                                                                // as an independent copy.
+                                                                                                if let Some(asset_id) = fetched_asset_id {
+                                                                                                    if let Ok(own_envelope) = node_service.create_signed_manifest(
+                                                                                                        &*node_identity,
+                                                                                                        pending.envelope.manifest.work_id,
+                                                                                                        asset_id,
+                                                                                                    ) {
+                                                                                                        catalog.insert(
+                                                                                                            own_envelope.manifest.cid.clone(),
+                                                                                                            CatalogRecord::new(
+                                                                                                                own_envelope.clone(),
+                                                                                                                abc_library::now_secs(),
+                                                                                                                false,
+                                                                                                            ),
+                                                                                                        );
+                                                                                                        let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&own_envelope.manifest.cid.as_str().as_bytes().to_vec()));
+                                                                                                        for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
+                                                                                                            swarm.behaviour_mut().catalog.send_request(&peer, CatalogRequest::announce(own_envelope.clone()));
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                            if is_preservation {
+                                                                                                kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
+                                                                                                finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                                                                            }
                                             }
                                         }
                                     }
