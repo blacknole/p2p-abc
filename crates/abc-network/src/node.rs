@@ -27,8 +27,9 @@ use abc_library::SyncReport;
 use abc_metadata::{verify_envelope, ManifestEnvelope};
 use abc_preservation::{assess, Decision, PreservationInput};
 use abc_protocol::{
-    CatalogRequest, CatalogResponse, CatalogTitleHit, SyncRequest, SyncResponse, TransferRequest,
-    TransferResponse, CATALOG_PROTOCOL, MAX_TITLE_RESULTS, SYNC_PROTOCOL, TRANSFER_PROTOCOL,
+    CatalogRequest, CatalogResponse, CatalogTitleHit, SyncRequest, SyncResponse, TrackerRequest,
+    TrackerRequestKind, TrackerResponse, TrackerResponseKind, TransferRequest, TransferResponse,
+    CATALOG_PROTOCOL, MAX_TITLE_RESULTS, SYNC_PROTOCOL, TRACKER_PROTOCOL, TRANSFER_PROTOCOL,
 };
 use abc_storage::{cid_for_bytes, sha256_hex, FileObjectStore, LocalIdentity, SqliteLibrary};
 use futures::StreamExt;
@@ -135,7 +136,15 @@ pub struct NodeConfig {
     pub kad_republish_interval_secs: Option<u64>,
 }
 
-/// Outcome of one preservation pass over the catalog (Milestone 6).
+/// One peer found via a tracker rendezvous node: where to reach
+/// it (direct and/or relayed addresses) and what it announced.
+#[derive(Clone, Debug)]
+pub struct TrackerPeerHit {
+    pub peer_id: PeerId,
+    pub addrs: Vec<Multiaddr>,
+    pub titles: Vec<String>,
+}
+
 /// One discovery-only title-search hit (no bytes downloaded). The
 /// title is the announcing node's claim; the envelope is signed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -148,6 +157,7 @@ pub struct NetworkTitleHit {
     pub envelope: ManifestEnvelope,
 }
 
+/// Outcome of one preservation pass over the catalog (Milestone 6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PreservationPassReport {
     pub considered: usize,
@@ -206,6 +216,14 @@ enum NodeCommand {
     },
     ConnectedPeers {
         reply: oneshot::Sender<usize>,
+    },
+    TrackerQuery {
+        text: String,
+        reply: oneshot::Sender<Vec<TrackerPeerHit>>,
+    },
+    DialAddr {
+        addr: Multiaddr,
+        reply: oneshot::Sender<bool>,
     },
     SyncPush {
         peer: PeerId,
@@ -266,15 +284,78 @@ impl NodeHandle {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        let hits = self.query_title_round(text).await;
+        let mut hits = self.query_title_round(text).await;
         if !hits.is_empty() {
             return hits;
         }
-        // Nothing found among currently connected peers (e.g. only a
-        // relay/bootstrap node is connected): discover rendezvous
-        // providers via Kad, dial them (direct or relayed), retry.
+        // Nothing among connected peers (e.g. only a relay is
+        // connected): ask trackers who holds this title, dial the
+        // announced addresses (direct or relayed), then retry.
+        let tracker_peers = self.tracker_query(text).await;
+        let mut dialed = false;
+        for hit in tracker_peers {
+            if hit.peer_id == self.peer_id {
+                continue;
+            }
+            for addr in hit.addrs {
+                dialed |= self.dial_addr(addr).await;
+            }
+        }
+        if dialed {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            hits = self.query_title_round(text).await;
+            if !hits.is_empty() {
+                return hits;
+            }
+        }
+        // Last resort: DHT rendezvous providers, dial, retry.
         self.discover_rendezvous().await;
         self.query_title_round(text).await
+    }
+
+    /// Asks connected tracker nodes which peers hold matching
+    /// titles (used when direct catalog search finds nothing, e.g.
+    /// the only connected peer is a relay/rendezvous node).
+    pub async fn tracker_query(&self, text: &str) -> Vec<TrackerPeerHit> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::TrackerQuery {
+                text: text.to_string(),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        tokio::time::timeout(Duration::from_secs(15), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    /// Dials an explicit multiaddr (e.g. a relayed address learned
+    /// from a tracker hit). Returns whether dialing was initiated.
+    pub async fn dial_addr(&self, addr: Multiaddr) -> bool {
+        let (reply, response) = oneshot::channel();
+        if self
+            .commands
+            .send(NodeCommand::DialAddr { addr, reply })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
     }
 
     async fn query_title_round(&self, text: &str) -> Vec<NetworkTitleHit> {
@@ -537,6 +618,7 @@ struct AbcBehaviour {
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
     sync: request_response::Behaviour<CborCodec<SyncRequest, SyncResponse>>,
+    tracker: request_response::Behaviour<CborCodec<TrackerRequest, TrackerResponse>>,
     // WAN traversal: relay client (relayed connections via a
     // rendezvous relay), AutoNAT reachability detection, and
     // DCUtR hole punching upgrades relayed -> direct when possible.
@@ -588,6 +670,10 @@ impl AbcBehaviour {
             sync: request_response::Behaviour::new(
                 [(StreamProtocol::new(SYNC_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
+            ),
+            tracker: request_response::Behaviour::new(
+                [(StreamProtocol::new(TRACKER_PROTOCOL), ProtocolSupport::Full)],
+                request_response::Config::default().with_request_timeout(Duration::from_secs(10)),
             ),
             relay_client,
             autonat: libp2p::autonat::Behaviour::new(peer_id, libp2p::autonat::Config::default()),
@@ -655,6 +741,7 @@ struct PendingFetch {
     envelope: ManifestEnvelope,
     title: Option<String>,
     preservation: bool,
+    tried: Vec<PeerId>,
     reply: oneshot::Sender<Result<AssetId, String>>,
 }
 
@@ -663,6 +750,32 @@ struct PendingTitleSearch {
     reply: Option<oneshot::Sender<Vec<NetworkTitleHit>>>,
     remaining: usize,
     hits: Vec<NetworkTitleHit>,
+}
+
+struct PendingTrackerSearch {
+    reply: Option<oneshot::Sender<Vec<TrackerPeerHit>>>,
+    remaining: usize,
+    hits: Vec<TrackerPeerHit>,
+}
+
+fn decrement_tracker_search(pending: &mut Option<PendingTrackerSearch>) {
+    if let Some(search) = pending.as_mut() {
+        search.remaining = search.remaining.saturating_sub(1);
+    }
+}
+
+fn finish_tracker_search(pending: &mut Option<PendingTrackerSearch>) {
+    let done = pending
+        .as_ref()
+        .map(|search| search.remaining == 0)
+        .unwrap_or(false);
+    if !done {
+        return;
+    }
+    let search = pending.take().expect("checked above");
+    if let Some(reply) = search.reply {
+        let _ = reply.send(search.hits);
+    }
 }
 
 fn finish_title_search(pending: &mut Option<PendingTitleSearch>) {
@@ -718,6 +831,44 @@ fn local_envelopes(service: &Service, identity: &LocalIdentity) -> Vec<ManifestE
         }
     }
     envelopes
+}
+
+/// Announces this node's listen addresses (direct + relayed when
+/// reserved) and held titles to every connected peer's tracker
+/// (usually a no-op on plain nodes, which answer empty hits).
+/// Re-sent on connect, on relay reservation, and on republish
+/// ticks so trackers always have fresh entries.
+fn send_tracker_register(
+    swarm: &mut Swarm<AbcBehaviour>,
+    service: &Service,
+    identity: &LocalIdentity,
+    relayed: Option<&Multiaddr>,
+) {
+    let mut addrs: Vec<String> = swarm.listeners().map(|a| a.to_string()).collect();
+    if let Some(relayed) = relayed {
+        let text = relayed.to_string();
+        if !addrs.contains(&text) {
+            addrs.push(text);
+        }
+    }
+    let mut titles: Vec<String> = Vec::new();
+    for envelope in local_envelopes(service, identity) {
+        if let Ok(bundle) = service.get_work(envelope.manifest.work_id) {
+            if !titles.contains(&bundle.work.title) {
+                titles.push(bundle.work.title);
+            }
+        }
+    }
+    if addrs.is_empty() && titles.is_empty() {
+        return;
+    }
+    let request = TrackerRequest::register(addrs, titles);
+    for peer in swarm.connected_peers().cloned().collect::<Vec<_>>() {
+        swarm
+            .behaviour_mut()
+            .tracker
+            .send_request(&peer, request.clone());
+    }
 }
 
 fn register_fetched(
@@ -927,6 +1078,10 @@ pub async fn spawn_node(
             oneshot::Sender<Option<ManifestEnvelope>>,
         > = HashMap::new();
         let mut pending_title_search: Option<PendingTitleSearch> = None;
+        let mut pending_tracker_search: Option<PendingTrackerSearch> = None;
+        let mut tracker_request_ids: std::collections::HashSet<OutboundRequestId> =
+            std::collections::HashSet::new();
+        let mut relayed_addr: Option<Multiaddr> = None;
         let mut title_request_ids: std::collections::HashSet<OutboundRequestId> =
             std::collections::HashSet::new();
         let mut pending_fetches: HashMap<OutboundRequestId, PendingFetch> = HashMap::new();
@@ -1006,7 +1161,7 @@ pub async fn spawn_node(
                             match first_peer {
                                 Some(peer) => {
                                     let id = swarm.behaviour_mut().transfer.send_request(&peer, TransferRequest::get_asset(&envelope.manifest.cid));
-                                    pending_fetches.insert(id, PendingFetch { envelope, title, preservation, reply });
+                                    pending_fetches.insert(id, PendingFetch { envelope, title, preservation, tried: vec![peer], reply });
                                 }
                                 None => { let _ = reply.send(Err("not connected to any peer".to_string())); }
                             }
@@ -1172,6 +1327,29 @@ pub async fn spawn_node(
                         NodeCommand::ConnectedPeers { reply } => {
                             let _ = reply.send(swarm.connected_peers().count());
                         }
+                        NodeCommand::TrackerQuery { text, reply } => {
+                            if text.trim().is_empty() || pending_tracker_search.is_some() {
+                                let _ = reply.send(Vec::new());
+                            } else {
+                                let peers: Vec<PeerId> = swarm.connected_peers().cloned().collect();
+                                if peers.is_empty() {
+                                    let _ = reply.send(Vec::new());
+                                } else {
+                                    pending_tracker_search = Some(PendingTrackerSearch {
+                                        reply: Some(reply),
+                                        remaining: peers.len(),
+                                        hits: Vec::new(),
+                                    });
+                                    for peer in peers {
+                                        let id = swarm.behaviour_mut().tracker.send_request(&peer, TrackerRequest::query(&text));
+                                        tracker_request_ids.insert(id);
+                                    }
+                                }
+                            }
+                        }
+                        NodeCommand::DialAddr { addr, reply } => {
+                            let _ = reply.send(swarm.dial(addr).is_ok());
+                        }
                         NodeCommand::SyncPush { peer, reply } => {
                             match &sync_passphrase {
                                 None => {
@@ -1249,11 +1427,29 @@ pub async fn spawn_node(
                         let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
                                 let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&RENDEZVOUS_KEY.to_vec()));
                     }
+                    send_tracker_register(
+                        &mut swarm,
+                        &node_service,
+                        &node_identity,
+                        relayed_addr.as_ref(),
+                    );
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
                 event = swarm.select_next_some() => {
                     match event {
                         libp2p::swarm::SwarmEvent::NewListenAddr { address, .. } => {
+                            if address
+                                .iter()
+                                .any(|p| matches!(p, libp2p::multiaddr::Protocol::P2pCircuit))
+                            {
+                                relayed_addr = Some(address.clone());
+                                send_tracker_register(
+                                    &mut swarm,
+                                    &node_service,
+                                    &node_identity,
+                                    relayed_addr.as_ref(),
+                                );
+                            }
                             let _ = addr_tx.send(Some(address));
                         }
                         libp2p::swarm::SwarmEvent::ConnectionEstablished { peer_id, .. } => {
@@ -1265,6 +1461,12 @@ pub async fn spawn_node(
                                 catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), false));
                                 swarm.behaviour_mut().catalog.send_request(&peer_id, CatalogRequest::announce(env));
                             }
+                            send_tracker_register(
+                                &mut swarm,
+                                &node_service,
+                                &node_identity,
+                                relayed_addr.as_ref(),
+                            );
                             // Auto-sync (opt-in): push once to a newly
                             // connected *paired* peer. Trust is decided
                             // from the peer's Ed25519 key (recovered
@@ -1313,6 +1515,55 @@ pub async fn spawn_node(
                                     .behaviour_mut()
                                     .kad
                                     .add_address(&peer_id, addr.clone());
+                            }
+                        }
+                        libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Tracker(ev)) => {
+                            use request_response::Message;
+                            match ev {
+                                request_response::Event::Message { message, .. } => match message {
+                                    Message::Request { request, channel, .. } => {
+                                        // Plain nodes are not trackers: ack
+                                        // registrations, answer queries empty.
+                                        let response = match request.kind {
+                                            TrackerRequestKind::Register { .. } => TrackerResponse::ack(),
+                                            TrackerRequestKind::Query { .. } => TrackerResponse::hits(Vec::new()),
+                                        };
+                                        let _ = swarm.behaviour_mut().tracker.send_response(channel, response);
+                                    }
+                                    Message::Response { request_id, response } => {
+                                        if tracker_request_ids.remove(&request_id) {
+                                            if let TrackerResponseKind::Hits { hits } = response.kind {
+                                                for hit in hits {
+                                                    if let Ok(peer_id) = hit.peer_id.parse::<PeerId>() {
+                                                        let addrs = hit
+                                                            .addrs
+                                                            .iter()
+                                                            .filter_map(|a| a.parse::<Multiaddr>().ok())
+                                                            .collect();
+                                                        if let Some(search) = pending_tracker_search.as_mut() {
+                                                            search.hits.push(TrackerPeerHit {
+                                                                peer_id,
+                                                                addrs,
+                                                                titles: hit.titles,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if let Some(search) = pending_tracker_search.as_mut() {
+                                                search.remaining = search.remaining.saturating_sub(1);
+                                            }
+                                            finish_tracker_search(&mut pending_tracker_search);
+                                        }
+                                    }
+                                },
+                                request_response::Event::OutboundFailure { request_id, .. }
+                                    if tracker_request_ids.remove(&request_id) =>
+                                {
+                                    decrement_tracker_search(&mut pending_tracker_search);
+                                    finish_tracker_search(&mut pending_tracker_search);
+                                }
+                                _ => {}
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Catalog(ev)) => {
@@ -1511,15 +1762,35 @@ pub async fn spawn_node(
                                     }
                                 },
                                 request_response::Event::OutboundFailure { request_id, .. } => {
-                                    if let Some(pending) = pending_fetches.remove(&request_id) {
+                                    if let Some(mut pending) = pending_fetches.remove(&request_id) {
                                         let is_preservation = preservation_request == Some(request_id);
-                                        if is_preservation {
-                                            preservation_request = None;
-                                        }
-                                        let _ = pending.reply.send(Err("transfer request failed".to_string()));
-                                        if is_preservation {
-                                            kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
-                                            finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                        // Retry with the next untried peer: the
+                                        // first connected peer may be a relay
+                                        // or bootstrap node that does not serve
+                                        // transfers (e.g. relay-only topology).
+                                        let next_peer = swarm
+                                            .connected_peers()
+                                            .find(|peer| !pending.tried.contains(peer))
+                                            .cloned();
+                                        match next_peer {
+                                            Some(peer) => {
+                                                pending.tried.push(peer);
+                                                let new_id = swarm.behaviour_mut().transfer.send_request(&peer, TransferRequest::get_asset(&pending.envelope.manifest.cid));
+                                                if is_preservation {
+                                                    preservation_request = Some(new_id);
+                                                }
+                                                pending_fetches.insert(new_id, pending);
+                                            }
+                                            None => {
+                                                if is_preservation {
+                                                    preservation_request = None;
+                                                }
+                                                let _ = pending.reply.send(Err("transfer request failed".to_string()));
+                                                if is_preservation {
+                                                    kick_preservation_fetch(&mut swarm, &observations, &mut preservation_queue, &mut pending_fetches, &mut preservation_request);
+                                                    finish_preservation(&mut preservation_queue, &mut preservation_reply, &mut preservation_report, preservation_request);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1597,6 +1868,7 @@ fn kick_preservation_fetch(
             envelope,
             title: None,
             preservation: true,
+            tried: vec![peer],
             reply,
         },
     );

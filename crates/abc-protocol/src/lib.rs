@@ -22,6 +22,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const CATALOG_PROTOCOL: &str = "/abc/catalog/1.0.0";
 pub const TRANSFER_PROTOCOL: &str = "/abc/transfer/1.0.0";
 pub const SYNC_PROTOCOL: &str = "/abc/sync/1.0.0";
+pub const TRACKER_PROTOCOL: &str = "/abc/tracker/1.0.0";
 /// Cap for encrypted sync bundle payloads (metadata only, no asset bytes).
 pub const MAX_SYNC_BYTES: usize = 10 * 1024 * 1024;
 /// Hard cap for any single frame (asset bytes + overhead).
@@ -262,6 +263,163 @@ impl CatalogResponse {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+// --- Tracker rendezvous ---
+
+/// Caps for tracker registrations and hit lists.
+pub const MAX_TRACKER_ADDRS: usize = 16;
+pub const MAX_TRACKER_TITLES: usize = 64;
+pub const MAX_TRACKER_HITS: usize = 20;
+
+/// One registered peer as stored/returned by a tracker node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerHit {
+    pub peer_id: String,
+    pub addrs: Vec<String>,
+    pub titles: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackerRequestKind {
+    /// Announces (or refreshes) this node's reachable addresses
+    /// (direct and/or relayed) and the titles it holds.
+    Register {
+        addrs: Vec<String>,
+        titles: Vec<String>,
+    },
+    /// Asks which registered peers hold a title matching the text.
+    Query { text: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerRequest {
+    pub version: u32,
+    pub kind: TrackerRequestKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackerResponseKind {
+    Ack,
+    Hits { hits: Vec<TrackerHit> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerResponse {
+    pub version: u32,
+    pub kind: TrackerResponseKind,
+}
+
+fn check_tracker_strings(values: &[String], max_count: usize, what: &str) -> ProtocolResult<()> {
+    if values.len() > max_count {
+        return Err(ProtocolError::InvalidMessage(format!(
+            "{what} count {} exceeds cap {max_count}",
+            values.len()
+        )));
+    }
+    for value in values {
+        if value.is_empty() || value.len() > 512 {
+            return Err(ProtocolError::InvalidMessage(format!(
+                "{what} entries must be 1..=512 bytes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl TrackerRequest {
+    pub fn register(addrs: Vec<String>, titles: Vec<String>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TrackerRequestKind::Register { addrs, titles },
+        }
+    }
+
+    pub fn query(text: &str) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TrackerRequestKind::Query {
+                text: text.to_string(),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        match &self.kind {
+            TrackerRequestKind::Register { addrs, titles } => {
+                check_tracker_strings(addrs, MAX_TRACKER_ADDRS, "addr")?;
+                check_tracker_strings(titles, MAX_TRACKER_TITLES, "title")
+            }
+            TrackerRequestKind::Query { text } => {
+                if text.trim().is_empty() || text.len() > MAX_TITLE_QUERY_BYTES {
+                    return Err(ProtocolError::InvalidMessage(
+                        "tracker query must be 1..=512 bytes".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn encode(&self) -> ProtocolResult<Vec<u8>> {
+        self.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> ProtocolResult<Self> {
+        let message: Self = decode(bytes)?;
+        message.validate()?;
+        Ok(message)
+    }
+}
+
+impl TrackerResponse {
+    pub fn ack() -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TrackerResponseKind::Ack,
+        }
+    }
+
+    pub fn hits(hits: Vec<TrackerHit>) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            kind: TrackerResponseKind::Hits { hits },
+        }
+    }
+
+    pub fn validate(&self) -> ProtocolResult<()> {
+        check_version(self.version)?;
+        if let TrackerResponseKind::Hits { hits } = &self.kind {
+            if hits.len() > MAX_TRACKER_HITS {
+                return Err(ProtocolError::InvalidMessage(format!(
+                    "tracker hits exceed cap of {MAX_TRACKER_HITS}"
+                )));
+            }
+            for hit in hits {
+                if hit.peer_id.is_empty() || hit.peer_id.len() > 128 {
+                    return Err(ProtocolError::InvalidMessage(
+                        "tracker hit peer_id must be 1..=128 bytes".to_string(),
+                    ));
+                }
+                check_tracker_strings(&hit.addrs, MAX_TRACKER_ADDRS, "addr")?;
+                check_tracker_strings(&hit.titles, MAX_TRACKER_TITLES, "title")?;
+            }
         }
         Ok(())
     }
@@ -567,6 +725,42 @@ mod tests {
         );
         assert!(matches!(
             too_many.encode(),
+            Err(ProtocolError::InvalidMessage(_))
+        ));
+    }
+
+    #[test]
+    fn tracker_roundtrip_and_validation() {
+        let register = TrackerRequest::register(
+            vec!["/ip4/1.2.3.4/tcp/4001/p2p-circuit/p2p/12D3KooW".to_string()],
+            vec!["Sistemas distribuidos".to_string()],
+        );
+        assert_eq!(
+            TrackerRequest::decode(&register.encode().unwrap()).unwrap(),
+            register
+        );
+        let query = TrackerRequest::query("sistemas");
+        assert_eq!(
+            TrackerRequest::decode(&query.encode().unwrap()).unwrap(),
+            query
+        );
+        let response = TrackerResponse::hits(vec![TrackerHit {
+            peer_id: "12D3KooW".to_string(),
+            addrs: vec!["/ip4/1.2.3.4/tcp/4001".to_string()],
+            titles: vec!["Sistemas distribuidos".to_string()],
+        }]);
+        assert_eq!(
+            TrackerResponse::decode(&response.encode().unwrap()).unwrap(),
+            response
+        );
+        let bad_query = TrackerRequest::query("   ");
+        assert!(matches!(
+            bad_query.encode(),
+            Err(ProtocolError::InvalidMessage(_))
+        ));
+        let bad_register = TrackerRequest::register(vec![String::new()], vec![]);
+        assert!(matches!(
+            bad_register.encode(),
             Err(ProtocolError::InvalidMessage(_))
         ));
     }

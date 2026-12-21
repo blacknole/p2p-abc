@@ -7,4 +7,6 @@ pub mod codec;
 pub mod node;
 
 pub use libp2p::{Multiaddr, PeerId};
-pub use node::{spawn_node, NetworkTitleHit, NodeConfig, NodeHandle, PreservationPassReport};
+pub use node::{
+    spawn_node, NetworkTitleHit, NodeConfig, NodeHandle, PreservationPassReport, TrackerPeerHit,
+};
