@@ -121,6 +121,7 @@ interface DeviceRecord {
 interface NodeStatus {
   peer_id: string;
   listen_addr: string | null;
+  connect_code: string | null;
 }
 
 interface GcReport {
@@ -1443,14 +1444,20 @@ function App() {
               : "arrancando…"}
           </code>
         </p>
+        {nodeStatus?.connect_code && (
+          <p>
+            Tu código de conexión (más corto para copiar o dictar):{" "}
+            <code>{nodeStatus.connect_code}</code>
+          </p>
+        )}
         <div className="row">
           <label>
-            Conectar con otro nodo (pega su dirección completa)
+            Conectar con otro nodo (pega su dirección o su código P2P-…)
             <input
               type="text"
               value={bootstrapAddr}
               onChange={(e) => setBootstrapAddr(e.currentTarget.value)}
-              placeholder="/ip4/…/tcp/…/p2p/…"
+              placeholder="P2P-… o /ip4/…/tcp/…/p2p/…"
             />
           </label>
           <button

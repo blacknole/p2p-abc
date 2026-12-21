@@ -94,6 +94,7 @@ async fn wait_node(state: &AppState) -> Result<Arc<NodeHandle>, String> {
 pub struct NodeStatus {
     pub peer_id: String,
     pub listen_addr: Option<String>,
+    pub connect_code: Option<String>,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -576,9 +577,14 @@ fn revoke_device(state: tauri::State<'_, AppState>, pubkey_hex: String) -> Resul
 async fn node_status(state: tauri::State<'_, AppState>) -> Result<NodeStatus, String> {
     let handle = wait_node(&state).await?;
     let listen = handle.local_addr().await.map(|addr| addr.to_string());
+    let connect_code = listen
+        .as_deref()
+        .and_then(|addr| addr.parse::<abc_network::Multiaddr>().ok())
+        .map(|addr| abc_network::encode_connect_code(&addr));
     Ok(NodeStatus {
         peer_id: handle.peer_id.to_string(),
         listen_addr: listen,
+        connect_code,
     })
 }
 
@@ -619,9 +625,10 @@ async fn download_network_hit(
         .to_string())
 }
 
-/// Connects to another node by its full multiaddr (pasted from
-/// that node's Avanzado panel), dials it now, and persists it in
-/// bootstrap.txt so future launches reconnect automatically.
+/// Connects to another node by its full multiaddr or its short
+/// `P2P-…` connect code (from that node's Avanzado panel), dials it
+/// now, and persists the canonical multiaddr in bootstrap.txt so
+/// future launches reconnect automatically.
 #[tauri::command]
 async fn connect_to_node(
     state: tauri::State<'_, AppState>,
@@ -629,9 +636,9 @@ async fn connect_to_node(
 ) -> Result<String, String> {
     use std::io::Write as _;
     let trimmed = address.trim();
-    let addr: abc_network::Multiaddr = trimmed
-        .parse()
-        .map_err(|e| format!("dirección inválida: {e}"))?;
+    let addr = abc_network::parse_node_address(trimmed)
+        .map_err(|e| format!("dirección o código inválido: {e}"))?;
+    let canonical = addr.to_string();
     let root = state
         .objects_root
         .parent()
@@ -639,17 +646,17 @@ async fn connect_to_node(
         .to_path_buf();
     let path = root.join("bootstrap.txt");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    if !existing.lines().any(|line| line.trim() == trimmed) {
+    if !existing.lines().any(|line| line.trim() == canonical) {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|e| e.to_string())?;
-        writeln!(file, "{trimmed}").map_err(|e| e.to_string())?;
+        writeln!(file, "{canonical}").map_err(|e| e.to_string())?;
     }
     let handle = wait_node(&state).await?;
     handle.dial(addr).await?;
-    Ok(trimmed.to_string())
+    Ok(canonical)
 }
 
 #[tauri::command]
@@ -791,7 +798,7 @@ pub fn run() {
             // dialed on every launch too.
             if let Ok(saved) = std::fs::read_to_string(root.join("bootstrap.txt")) {
                 for line in saved.lines() {
-                    if let Ok(addr) = line.trim().parse() {
+                    if let Ok(addr) = abc_network::parse_node_address(line) {
                         bootstrap.push(addr);
                     }
                 }
@@ -800,12 +807,24 @@ pub fn run() {
             let quota_mb: Option<u64> = std::env::var("P2P_ABC_PRESERVATION_QUOTA_MB")
                 .ok()
                 .and_then(|value| value.parse().ok());
+            // Fixed port 4001 so this node's address (and its
+            // connect code) stays stable across launches; fall back
+            // to an ephemeral port when 4001 is already taken.
+            let listen_port = if std::net::TcpListener::bind("0.0.0.0:4001").is_ok() {
+                4001
+            } else {
+                0
+            };
             let node_config = NodeConfig {
                 data_dir: root.clone(),
                 passphrase: passphrase.clone(),
-                listen_addr: Some("/ip4/0.0.0.0/tcp/0".parse().map_err(|e| {
-                    Box::<dyn std::error::Error>::from(format!("bad listen addr: {e}"))
-                })?),
+                listen_addr: Some(
+                    format!("/ip4/0.0.0.0/tcp/{listen_port}")
+                        .parse()
+                        .map_err(|e| {
+                            Box::<dyn std::error::Error>::from(format!("bad listen addr: {e}"))
+                        })?,
+                ),
                 bootstrap,
                 preservation_quota_bytes: quota_mb
                     .map(|mb| mb * 1024 * 1024)
