@@ -476,7 +476,9 @@ impl NodeHandle {
             }
         }
         if !dialed.is_empty() {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Relayed connections need time to negotiate the circuit
+            // (STOP handshake + identify) before they can carry queries.
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         dialed
     }
@@ -1255,6 +1257,7 @@ pub async fn spawn_node(
                             let _ = addr_tx.send(Some(address));
                         }
                         libp2p::swarm::SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                            eprintln!("abc-node: connected to {peer_id}");
                             let _ = swarm.behaviour_mut().kad.bootstrap();
                             for env in local_envelopes(&node_service, &node_identity) {
                                 let _ = swarm.behaviour_mut().kad.start_providing(libp2p::kad::RecordKey::new(&env.manifest.cid.as_str().as_bytes().to_vec()));
