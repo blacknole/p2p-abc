@@ -182,6 +182,15 @@ async fn run_relay_server(args: &[String]) {
         .with_swarm_config(|cfg| cfg)
         .build();
     swarm.listen_on(listen).expect("listen on relay addr");
+    // Public addresses to advertise (e.g. behind a cloud proxy such
+    // as Fly.io ingress, where the machine only sees private listen
+    // IPs): relay reservations are built from the relay's external
+    // addresses, so without this the relayed circuit addresses
+    // handed to clients point at unroutable private IPs.
+    for addr in arg_values(args, "--external-addr") {
+        let addr: Multiaddr = addr.parse().expect("--external-addr must be a multiaddr");
+        swarm.add_external_address(addr);
+    }
     let _ = swarm.behaviour_mut().kad.bootstrap();
     let _ = swarm
         .behaviour_mut()
