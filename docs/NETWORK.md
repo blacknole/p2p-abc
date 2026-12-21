@@ -131,3 +131,43 @@ document is 51 bytes and identical in every seeder: this stresses
 discovery/connection scaling, not bandwidth or unique-content
 serving. Harness kept outside the repo (`/tmp/opencode/docker-stress/`:
 `Dockerfile` + `run-stress.sh`); only the robustness fixes merged.
+
+## Big Docker stress test (80 seeders, 2,250 files, 70 seekers; 21/12/2026)
+
+Scale-up of the 40+40 test: 240 unique PDFs (~25 KB–321 KB) seeded
+across 80 containers (~28 files each): 30 docs on exactly 1 seeder
+(scarce), 60 on 2, 150 on 14 (common). 70 seekers knew only the
+relay's connect code (30 scarce-title + 40 common-title searches
+with download), plus 6 preservation nodes. Results verified in the
+bind-mounted SQLite libraries (works + storage classes), not just
+logs. Five iterations, each failure diagnosed from relay/seeker
+logs and fixed: tick re-dial of disconnected bootstrap peers
+(forced via PeerCondition::Always), no title-less tracker
+registrations, aggregation deadlines returning partial hits
+(loop-side 12 s instead of the all-or-nothing 15 s caller timeout
+— the single biggest recovery), and waiting for dialed peers to
+actually connect before querying. Best run: 61/70 downloads, 0
+panics, common titles 40/40; final iteration: scarce 25/30,
+common 32/40, preservation 5/6 nodes × 27 preserved copies (+1
+personal each; the 6th never reached its seeder). Peak snapshot
+~1.3 GB RAM for 150+ containers (~12 MB/node); all 6 host cores
+saturated during bursts, so residual misses are tail latency at
+deliberate overload (relay tracker: ~97% of 936 queries answered
+hits=1 or hits=14). Harness and seeded libraries (181 MB):
+`/tmp/opencode/stress-big2/`.
+
+### Public relay deployment options (researched 21/12/2026)
+
+Free no-account tunnels (localhost.run fixed ports, Pinggy free)
+forward HTTP(S) only and do not pass raw libp2p TCP — verified
+empirically (connection never reached the relay). Working routes,
+cheapest first: (1) Serveo/ngrok **free account** (SSH key/auth
+token) → public TCP endpoint per session, $0; (2) Fly.io —
+smallest shared machine $2.19/mo billed per second; raw TCP needs
+a dedicated IPv4 (+$2/mo) or the free IPv6 endpoint; (3) Oracle
+Cloud Always Free — ARM VM 2 OCPU/12 GB (halved Jun 2026),
+requires a card for verification and capacity is often scarce;
+(4) Hetzner Cloud ~€4.49/mo (2 vCPU/4 GB), hourly billing —
+provision, test, delete, pay cents. The demo relay image
+(`FROM scratch` + musl `node_demo --relay-server`) drops into any
+of these unchanged.
