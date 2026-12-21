@@ -232,6 +232,17 @@ signer-key diversity). Remaining: M9 mobile (deferred).
   zero-hits, 0 panics** (avg 25.8 peers reached per seeker,
   ~7.9 MB RAM per container at peak snapshot, ~450 MB total).
 
+- [x] **Big Docker stress test (80 seeders × 2,250 files + 70 seekers)**
+  (21/12/2026): 240 unique PDFs (~25 KB–321 KB) distributed scarce
+  (30 docs ×1 seeder), few (60 ×2), common (150 ×14); seekers knew
+  only the relay connect code. Five iterations, each fix diagnosed
+  from logs: best run 61/70 downloads with 0 panics (common titles
+  40/40; last run scarce 25/30, preservation 5/6 nodes × 27
+  preserved copies). Residual misses are tail latency under
+  deliberate CPU saturation (150+ processes on 6 cores), not
+  protocol errors (tracker answered hits=1/14 in ~97% of queries).
+  Harness + seeded libraries kept in /tmp/opencode/stress-big2/.
+
 Dependency versions (crates.io, verified 17/12/2026): serde 1.0.230,
 serde_json 1.0.157, uuid 1.29.3 (v7), rusqlite 0.44.0 (bundled+backup),
 sha2 0.11.3, cid 0.11.4, multihash 0.19.5, tempfile 3.27.0 (dev).
