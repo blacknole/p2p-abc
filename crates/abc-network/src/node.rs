@@ -301,6 +301,7 @@ impl NodeHandle {
         // connected): ask trackers who holds this title, dial the
         // announced addresses (direct or relayed), then retry.
         let tracker_peers = self.tracker_query(text).await;
+        let peers_before = self.connected_peers().await;
         let mut dialed = false;
         for hit in tracker_peers {
             if hit.peer_id == self.peer_id {
@@ -311,7 +312,11 @@ impl NodeHandle {
             }
         }
         if dialed {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            // A fixed 1 s sleep routinely queried before a freshly
+            // dialed (possibly sole) holder finished negotiating
+            // under load; wait for an actual new connection instead.
+            self.wait_for_connection_growth(peers_before, Duration::from_secs(10))
+                .await;
             hits = self.query_title_round(text).await;
             if !hits.is_empty() {
                 return hits;
@@ -365,6 +370,21 @@ impl NodeHandle {
             .ok()
             .and_then(Result::ok)
             .unwrap_or(false)
+    }
+
+    /// Waits (bounded) until the connected-peer count grows beyond
+    /// `before` — i.e. at least one freshly dialed peer actually
+    /// connected — instead of assuming a fixed sleep is enough for
+    /// handshake + identify under load.
+    async fn wait_for_connection_growth(&self, before: usize, timeout: Duration) {
+        let mut waited = Duration::ZERO;
+        while waited < timeout {
+            if self.connected_peers().await > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            waited += Duration::from_millis(250);
+        }
     }
 
     async fn query_title_round(&self, text: &str) -> Vec<NetworkTitleHit> {
@@ -582,6 +602,7 @@ impl NodeHandle {
     /// zero-config WAN path: paste ONE bootstrap address once,
     /// then everyone else is found automatically.
     pub async fn discover_rendezvous(&self) -> Vec<PeerId> {
+        let peers_before = self.connected_peers().await;
         let providers = self.dht_lookup_key(RENDEZVOUS_KEY).await;
         let mut dialed = Vec::new();
         for peer in providers {
@@ -591,8 +612,10 @@ impl NodeHandle {
         }
         if !dialed.is_empty() {
             // Relayed connections need time to negotiate the circuit
-            // (STOP handshake + identify) before they can carry queries.
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // (STOP handshake + identify) before they can carry
+            // queries; wait for an actual new connection (bounded).
+            self.wait_for_connection_growth(peers_before, Duration::from_secs(10))
+                .await;
         }
         dialed
     }
