@@ -120,7 +120,18 @@ async fn run_relay_server(args: &[String]) {
             );
             kad.set_mode(Some(libp2p::kad::Mode::Server));
             RelayServerBehaviour {
-                relay: libp2p::relay::Behaviour::new(peer_id, libp2p::relay::Config::default()),
+                relay: libp2p::relay::Behaviour::new(
+                    peer_id,
+                    // Default max_reservations is 128 — far too small
+                    // for a rendezvous relay serving many nodes (the
+                    // 80-seeder stress run starved at exactly
+                    // 80 seeders + 48 seekers = 128 reservations).
+                    libp2p::relay::Config {
+                        max_reservations: 4096,
+                        max_reservations_per_peer: 16,
+                        ..Default::default()
+                    },
+                ),
                 tracker: libp2p::request_response::Behaviour::new(
                     [(
                         libp2p::StreamProtocol::new(abc_protocol::TRACKER_PROTOCOL),

@@ -1501,7 +1501,18 @@ pub async fn spawn_node(
                         }).last();
                         if let Some(peer) = peer {
                             if !swarm.is_connected(&peer) {
-                                let _ = swarm.dial(addr.clone());
+                                // Force the dial: the default peer
+                                // condition respects the swarm's
+                                // per-peer backoff, which can strand a
+                                // node for many minutes after a single
+                                // failed attempt during a launch burst
+                                // (seen in the 80+70 Docker stress run:
+                                // seekers stuck at zero connections).
+                                let opts = libp2p::swarm::dial_opts::DialOpts::peer_id(peer)
+                                    .addresses(vec![addr.clone()])
+                                    .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+                                    .build();
+                                let _ = swarm.dial(opts);
                             }
                         }
                     }
