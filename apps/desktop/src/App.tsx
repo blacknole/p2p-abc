@@ -196,7 +196,7 @@ function App() {
   const [downloadingCid, setDownloadingCid] = useState<string | null>(null);
   const [downloadedCids, setDownloadedCids] = useState<string[]>([]);
   const [view, setView] = useState<"biblioteca" | "red">("biblioteca");
-  const [presQuotaMb, setPresQuotaMb] = useState("512");
+  const [presQuotaMb, setPresQuotaMb] = useState("10240");
   const [presIntervalSecs, setPresIntervalSecs] = useState("60");
   const [presEnabled, setPresEnabled] = useState(true);
   const [presUsedBytes, setPresUsedBytes] = useState(0);
@@ -1313,7 +1313,7 @@ function App() {
                 min={0}
                 value={presQuotaMb}
                 onChange={(e) => setPresQuotaMb(e.currentTarget.value)}
-                placeholder="512"
+                placeholder="10240"
               />
             </label>
             <label>
