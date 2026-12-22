@@ -48,6 +48,11 @@ type Service = LibraryService<SqliteLibrary, FileObjectStore>;
 /// time-dependent: an expired announcement is no longer evidence).
 pub const CATALOG_TTL_SECS: i64 = 24 * 60 * 60;
 
+/// Hard bound on in-memory catalog entries (announce-flood guard
+/// for long-running nodes): expired records are pruned first, then
+/// the oldest peer-announced ones.
+pub const MAX_CATALOG_ENTRIES: usize = 10_000;
+
 /// Independent copies to keep of a scarce asset: preservation
 /// copies beyond this count are evicted (personal downloads are
 /// never evicted — see LibraryService::evict_preservation_copy).
@@ -86,6 +91,45 @@ impl CatalogRecord {
             observed_at: now,
             expires_at: now + CATALOG_TTL_SECS,
             from_peer,
+        }
+    }
+}
+
+/// Drops expired catalog records and stale observations, then
+/// enforces MAX_CATALOG_ENTRIES by evicting the oldest
+/// peer-announced records first (local records refresh their
+/// timestamps on every connection/fetch, so they go last resort
+/// only). Without this, a peer flooding validly signed
+/// announcements could grow a long-running node's memory without
+/// bound — expiry was only ever filtered on read, never removed.
+fn prune_catalog(
+    catalog: &mut HashMap<Cid, CatalogRecord>,
+    observations: &mut HashMap<Cid, HashMap<String, (i64, PeerId)>>,
+    now: i64,
+) {
+    catalog.retain(|_, record| now <= record.expires_at);
+    observations.retain(|cid, signers| {
+        signers.retain(|_, (observed_at, _)| now - *observed_at <= CATALOG_TTL_SECS);
+        catalog.contains_key(cid) && !signers.is_empty()
+    });
+    while catalog.len() > MAX_CATALOG_ENTRIES {
+        let victim = catalog
+            .iter()
+            .filter(|(_, record)| record.from_peer)
+            .min_by_key(|(_, record)| record.observed_at)
+            .map(|(cid, _)| cid.clone())
+            .or_else(|| {
+                catalog
+                    .iter()
+                    .min_by_key(|(_, record)| record.observed_at)
+                    .map(|(cid, _)| cid.clone())
+            });
+        match victim {
+            Some(cid) => {
+                catalog.remove(&cid);
+                observations.remove(&cid);
+            }
+            None => break,
         }
     }
 }
@@ -1519,6 +1563,7 @@ pub async fn spawn_node(
                         }
                     }
                     finish_title_search(&mut pending_title_search);
+                    prune_catalog(&mut catalog, &mut observations, abc_library::now_secs());
                 }
                 _republish_tick = async {
                     match republish_ticker.as_mut() {
@@ -2110,6 +2155,9 @@ fn handle_catalog_request(
                     envelope.manifest.cid.clone(),
                     CatalogRecord::new(envelope, abc_library::now_secs(), true),
                 );
+                if catalog.len() > MAX_CATALOG_ENTRIES {
+                    prune_catalog(catalog, observations, abc_library::now_secs());
+                }
             }
             CatalogResponse::ack()
         }
@@ -2235,6 +2283,84 @@ fn complete_fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_catalog_drops_expired_and_caps_size() {
+        fn env(cid: Cid) -> ManifestEnvelope {
+            ManifestEnvelope {
+                manifest: abc_metadata::Manifest {
+                    version: 1,
+                    work_id: abc_domain::WorkId::new_v7(),
+                    manifestation_id: abc_domain::ManifestationId::new_v7(),
+                    asset_id: AssetId::new_v7(),
+                    cid,
+                    format: AssetFormat::Pdf,
+                    size_bytes: 1,
+                    blocks: Vec::new(),
+                    created_at: 0,
+                },
+                signer_public_key: String::new(),
+                signature: String::new(),
+            }
+        }
+        let now = 1_700_000_000;
+        let peer = libp2p::identity::Keypair::generate_ed25519()
+            .public()
+            .to_peer_id();
+        let mut catalog: HashMap<Cid, CatalogRecord> = HashMap::new();
+        let mut observations: HashMap<Cid, HashMap<String, (i64, PeerId)>> = HashMap::new();
+
+        let expired_cid = cid_for_bytes(b"expired").unwrap();
+        let mut expired = CatalogRecord::new(env(expired_cid.clone()), now - 100, true);
+        expired.expires_at = now - 1;
+        catalog.insert(expired_cid.clone(), expired);
+
+        let fresh_cid = cid_for_bytes(b"fresh").unwrap();
+        catalog.insert(
+            fresh_cid.clone(),
+            CatalogRecord::new(env(fresh_cid.clone()), now, true),
+        );
+        observations.insert(
+            fresh_cid.clone(),
+            HashMap::from([
+                ("stale".to_string(), (now - CATALOG_TTL_SECS - 1, peer)),
+                ("live".to_string(), (now, peer)),
+            ]),
+        );
+        observations.insert(
+            expired_cid.clone(),
+            HashMap::from([("live".to_string(), (now, peer))]),
+        );
+
+        let local_cid = cid_for_bytes(b"local").unwrap();
+        catalog.insert(
+            local_cid.clone(),
+            CatalogRecord::new(env(local_cid.clone()), now - 10_000, false),
+        );
+
+        prune_catalog(&mut catalog, &mut observations, now);
+        assert!(!catalog.contains_key(&expired_cid));
+        assert!(!observations.contains_key(&expired_cid));
+        assert_eq!(observations[&fresh_cid].len(), 1);
+        assert!(observations[&fresh_cid].contains_key("live"));
+        assert!(catalog.contains_key(&local_cid));
+
+        // Cap: peer records evicted oldest-first, local kept.
+        for i in 0..(MAX_CATALOG_ENTRIES as u64 + 5) {
+            let cid = cid_for_bytes(&i.to_le_bytes()).unwrap();
+            catalog.insert(
+                cid,
+                CatalogRecord::new(
+                    env(cid_for_bytes(&i.to_le_bytes()).unwrap()),
+                    now - 5000 + i as i64,
+                    true,
+                ),
+            );
+        }
+        prune_catalog(&mut catalog, &mut observations, now);
+        assert_eq!(catalog.len(), MAX_CATALOG_ENTRIES);
+        assert!(catalog.contains_key(&local_cid));
+    }
 
     #[test]
     fn peer_public_key_hex_recovers_ed25519_key_from_peer_id() {
