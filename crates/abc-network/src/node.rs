@@ -1753,6 +1753,28 @@ pub async fn spawn_node(
                                 _ => {}
                             }
                         }
+                        libp2p::swarm::SwarmEvent::Behaviour(
+                            AbcBehaviourEvent::Mdns(libp2p::mdns::Event::Discovered(peers)),
+                        ) => {
+                            // mDNS auto-discovery: dial every newly
+                            // discovered LAN peer (and seed Kad
+                            // routing), so two installs on the same
+                            // network connect with zero configuration.
+                            // Cross-network peers still arrive via
+                            // bootstrap/tracker/DHT.
+                            for (peer, addr) in peers {
+                                swarm.behaviour_mut().kad.add_address(&peer, addr.clone());
+                                if !swarm.is_connected(&peer) {
+                                    let opts = libp2p::swarm::dial_opts::DialOpts::peer_id(peer)
+                                        .addresses(vec![addr.clone()])
+                                        .condition(libp2p::swarm::dial_opts::PeerCondition::Always)
+                                        .build();
+                                    if let Err(error) = swarm.dial(opts) {
+                                        eprintln!("abc-node: mDNS dial failed: {error}");
+                                    }
+                                }
+                            }
+                        }
                         libp2p::swarm::SwarmEvent::Behaviour(AbcBehaviourEvent::Catalog(ev)) => {
                             use request_response::Message;
                             match ev {
@@ -1792,8 +1814,18 @@ pub async fn spawn_node(
                                                 _ => None,
                                             };
                                             if let Some(env) = &found {
-                                                observations.entry(env.manifest.cid.clone()).or_default().insert(env.signer_public_key.clone(), (abc_library::now_secs(), peer));
-                                                catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), true));
+                                                // Same gate as Announce/QueryTitle
+                                                // paths: never let an unverified
+                                                // envelope into catalog/observations
+                                                // (signer-diversity poisoning would
+                                                // corrupt preservation decisions).
+                                                // The reply still carries the
+                                                // envelope: fetch integrity is
+                                                // enforced by CID/block checks.
+                                                if verify_envelope(env) {
+                                                    observations.entry(env.manifest.cid.clone()).or_default().insert(env.signer_public_key.clone(), (abc_library::now_secs(), peer));
+                                                    catalog.insert(env.manifest.cid.clone(), CatalogRecord::new(env.clone(), abc_library::now_secs(), true));
+                                                }
                                             }
                                             let _ = reply.send(found);
                                         }

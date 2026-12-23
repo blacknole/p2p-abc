@@ -101,6 +101,62 @@ where
     ciborium::de::from_reader(bytes).map_err(|e| ProtocolError::Decode(e.to_string()))
 }
 
+/// Validation contract enforced by transports on every decoded
+/// message: protocol version, per-message caps and field
+/// constraints (CDDL schemas). Decoding without validating would
+/// let peers bypass every cap the protocol defines.
+pub trait ProtocolMessage {
+    fn validate(&self) -> ProtocolResult<()>;
+}
+
+impl ProtocolMessage for CatalogRequest {
+    fn validate(&self) -> ProtocolResult<()> {
+        CatalogRequest::validate(self)
+    }
+}
+
+impl ProtocolMessage for CatalogResponse {
+    fn validate(&self) -> ProtocolResult<()> {
+        CatalogResponse::validate(self)
+    }
+}
+
+impl ProtocolMessage for TransferRequest {
+    fn validate(&self) -> ProtocolResult<()> {
+        TransferRequest::validate(self)
+    }
+}
+
+impl ProtocolMessage for TransferResponse {
+    fn validate(&self) -> ProtocolResult<()> {
+        TransferResponse::validate(self)
+    }
+}
+
+impl ProtocolMessage for SyncRequest {
+    fn validate(&self) -> ProtocolResult<()> {
+        SyncRequest::validate(self)
+    }
+}
+
+impl ProtocolMessage for SyncResponse {
+    fn validate(&self) -> ProtocolResult<()> {
+        SyncResponse::validate(self)
+    }
+}
+
+impl ProtocolMessage for TrackerRequest {
+    fn validate(&self) -> ProtocolResult<()> {
+        TrackerRequest::validate(self)
+    }
+}
+
+impl ProtocolMessage for TrackerResponse {
+    fn validate(&self) -> ProtocolResult<()> {
+        TrackerResponse::validate(self)
+    }
+}
+
 // --- Catalog ---
 
 /// Maximum hits returned for one title search.
