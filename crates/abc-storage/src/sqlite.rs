@@ -1350,6 +1350,48 @@ impl LibraryStore for SqliteLibrary {
         )
     }
 
+    fn delete_manifestation(&self, manifestation_id: &ManifestationId) -> PortResult<()> {
+        let conn = lock(&self.conn)?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM manifestations WHERE id = ?1",
+                params![manifestation_id.to_string()],
+            )
+            .map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!(
+                "manifestation {manifestation_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn delete_work(&self, work_id: &WorkId) -> PortResult<()> {
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM manifestations WHERE work_id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM library_items WHERE work_id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM works WHERE id = ?1",
+                params![work_id.to_string()],
+            )
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!("work {work_id}")));
+        }
+        Self::rebuild_index_for_work(&conn, work_id)
+    }
+
     fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()> {
         let conn = lock(&self.conn)?;
         let deleted = conn
@@ -1894,8 +1936,20 @@ mod tests {
                 conn.execute_batch(sql).unwrap();
             }
             conn.execute(
-                "INSERT INTO works (id, title, work_type, created_at, updated_at) VALUES ('w1', 'Old Title', 'book', 1, 1)",
+                "INSERT INTO works (id, title, work_type, created_at, updated_at) VALUES ('018f0000-0000-7000-8000-000000000001', 'Old Title', 'book', 1, 1)",
                 [],
+            )
+            .unwrap();
+            // A real schema-3 database carries its applied-version
+            // rows; without them the runner would retry migration 1.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL
+                );
+                INSERT INTO schema_migrations (version, name, applied_at) VALUES
+                    (1, 'initial', 0), (2, 'work_merge_audit', 0), (3, 'search_fts', 0);",
             )
             .unwrap();
         }

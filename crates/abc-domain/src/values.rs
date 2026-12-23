@@ -31,20 +31,26 @@ fn parse_uuid_v7(s: &str) -> Result<Uuid> {
 macro_rules! typed_id {
     ($name:ident) => {
         #[derive(
-            Clone,
-            Copy,
-            Debug,
-            Default,
-            PartialEq,
-            Eq,
-            Hash,
-            PartialOrd,
-            Ord,
-            serde::Serialize,
-            serde::Deserialize,
+            Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize,
         )]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                // Uuid's own Deserialize accepts both textual (JSON)
+                // and byte (CBOR) forms; enforce the v7 shape our
+                // constructors produce.
+                let uuid = <Uuid as serde::Deserialize>::deserialize(deserializer)?;
+                if uuid.get_version_num() != 7 {
+                    return Err(serde::de::Error::custom("invalid UUID v7"));
+                }
+                Ok(Self(uuid))
+            }
+        }
 
         impl $name {
             /// Generates a fresh UUID v7 (time-ordered) identifier.
@@ -93,11 +99,19 @@ typed_id!(WorkMergeId);
 /// CIDv1 (raw codec, sha2-256 multihash, multibase base32-lower text).
 /// Full decoding happens in the storage layer with the `cid` crate;
 /// here we only validate the text shape.
-#[derive(
-    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(transparent)]
 pub struct Cid(pub String);
+
+impl<'de> serde::Deserialize<'de> for Cid {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Cid::new(s).map_err(serde::de::Error::custom)
+    }
+}
 
 impl Cid {
     pub fn new(value: impl Into<String>) -> Result<Self> {

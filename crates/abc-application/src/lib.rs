@@ -181,6 +181,13 @@ pub trait LibraryStore: Send + Sync {
     fn storage_classes(&self, cid: &Cid) -> PortResult<Vec<StorageClass>>;
     /// Deletes one asset row (children cascade per schema).
     fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()>;
+    /// Deletes one manifestation row (assets must already be gone;
+    /// identifiers cascade per schema).
+    fn delete_manifestation(&self, id: &ManifestationId) -> PortResult<()>;
+    /// Deletes a work plus its manifestations/library item
+    /// (assets must already be gone; identifiers cascade).
+    /// Used by import rollback and empty-work cleanup.
+    fn delete_work(&self, id: &WorkId) -> PortResult<()>;
     /// Deletes a storage object and its class/block rows. Callers
     /// must ensure no digital_assets row references the CID first.
     fn delete_storage_object(&self, cid: &Cid) -> PortResult<()>;

@@ -84,15 +84,14 @@ impl ObjectStore for FileObjectStore {
             size_bytes: bytes.len() as u64,
         };
         let target = self.absolute_path(&cid);
-        if target.exists() {
-            // Idempotent: only trust the existing copy if it still verifies.
-            if self.verify(&cid)? {
-                return Ok(stored);
-            }
-            return Err(PortError::storage(format!(
-                "existing object for {cid} failed verification; refusing to overwrite"
-            )));
+        if target.exists() && matches!(self.verify(&cid), Ok(true)) {
+            // Idempotent: existing copy still verifies.
+            return Ok(stored);
         }
+        // Missing or corrupt existing copy: fall through and
+        // (re)write below. A corrupted on-disk object can thus
+        // self-heal by re-importing or re-downloading the same
+        // bytes instead of being stuck forever (zero-audit).
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| PortError::storage(format!("cannot create shard dir: {e}")))?;
@@ -116,6 +115,9 @@ impl ObjectStore for FileObjectStore {
             return Err(PortError::storage(
                 "temp object hash mismatch; refusing to store",
             ));
+        }
+        if target.exists() {
+            let _ = fs::remove_file(&target);
         }
         fs::rename(&tmp_path, &target)
             .map_err(|e| PortError::storage(format!("cannot publish object atomically: {e}")))?;

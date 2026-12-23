@@ -711,38 +711,55 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             }
         }
         let bundle = self.create_work(work_request)?;
-        let manifestation = self.add_manifestation(AddManifestationRequest {
-            work_id: bundle.work.id,
-            edition: request.edition,
-            publisher: request.publisher,
-            publication_date: request.publication_date,
-            language: request.manifestation_language,
-            rights_status: request.rights_status,
-            identifiers: Vec::new(),
-        })?;
-        let asset = DigitalAsset {
-            id: AssetId::new_v7(),
-            manifestation_id: manifestation.id,
-            cid: stored.cid.clone(),
-            format,
-            size_bytes: stored.size_bytes,
-            original_filename: Some(request.original_filename),
-            original_hash: Some(original_hash),
-            processing_status: ProcessingStatus::Imported,
-            distribution_consent: true,
-            created_at: now,
-        };
-        let object = StorageObject {
-            cid: stored.cid.clone(),
-            file_path: stored.file_path,
-            size_bytes: stored.size_bytes,
-            verification_status: VerificationStatus::Verified,
-            last_verified_at: Some(now),
-            created_at: now,
-        };
-        self.store
-            .create_asset(&asset, &object, &[StorageClass::Personal])?;
-        Ok(ImportOutcome::Imported(asset))
+        let import_result = (|| -> ServiceResult<DigitalAsset> {
+            let manifestation = self.add_manifestation(AddManifestationRequest {
+                work_id: bundle.work.id,
+                edition: request.edition.clone(),
+                publisher: request.publisher.clone(),
+                publication_date: request.publication_date,
+                language: request.manifestation_language.clone(),
+                rights_status: request.rights_status,
+                identifiers: Vec::new(),
+            })?;
+            let asset = DigitalAsset {
+                id: AssetId::new_v7(),
+                manifestation_id: manifestation.id,
+                cid: stored.cid.clone(),
+                format,
+                size_bytes: stored.size_bytes,
+                original_filename: Some(request.original_filename.clone()),
+                original_hash: Some(original_hash),
+                processing_status: ProcessingStatus::Imported,
+                distribution_consent: true,
+                created_at: now,
+            };
+            let object = StorageObject {
+                cid: stored.cid.clone(),
+                file_path: stored.file_path.clone(),
+                size_bytes: stored.size_bytes,
+                verification_status: VerificationStatus::Verified,
+                last_verified_at: Some(now),
+                created_at: now,
+            };
+            self.store
+                .create_asset(&asset, &object, &[StorageClass::Personal])?;
+            Ok(asset)
+        })();
+        match import_result {
+            Ok(asset) => Ok(ImportOutcome::Imported(asset)),
+            Err(e) => {
+                // Compensating rollback: a failure after create_work
+                // previously left ghost works behind. Deleting the
+                // work cascades manifestations/identifiers/library
+                // item and clears its FTS row. The object file is
+                // removed too when nothing references the CID.
+                let _ = self.store.delete_work(&bundle.work.id);
+                if matches!(self.store.find_asset_by_cid(&stored.cid), Ok(None)) {
+                    let _ = self.objects.remove_object(&stored.file_path);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn get_asset(&self, asset_id: AssetId) -> ServiceResult<DigitalAsset> {
@@ -974,12 +991,59 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         let Some(object) = self.store.get_storage_object(cid)? else {
             return Ok(false);
         };
+        let mut affected_works = Vec::new();
         while let Some(asset) = self.store.find_asset_by_cid(cid)? {
+            if let Ok(Some(manifestation)) = self.store.get_manifestation(&asset.manifestation_id) {
+                if !affected_works.contains(&manifestation.work_id) {
+                    affected_works.push(manifestation.work_id);
+                }
+            }
             self.store.delete_asset(&asset.id)?;
         }
         self.store.delete_storage_object(cid)?;
         self.objects.remove_object(&object.file_path)?;
+        // Do not leave empty "received" works behind: when the last
+        // asset of a work is gone (and it is not referenced by any
+        // collection), drop its manifestations and the work itself.
+        // Best-effort: eviction already succeeded; cleanup failures
+        // (e.g. FK guards) leave the work as before.
+        for work_id in affected_works {
+            let _ = self.cleanup_empty_work(work_id);
+        }
         Ok(true)
+    }
+
+    /// Deletes a work with no remaining assets and no collection
+    /// references. Used after preservation eviction so evicted
+    /// "received" works do not linger as empty shells.
+    fn cleanup_empty_work(&self, work_id: WorkId) -> ServiceResult<()> {
+        if self.store.get_work(&work_id)?.is_none() {
+            return Ok(());
+        }
+        let manifestations = self.store.list_manifestations(&work_id)?;
+        for manifestation in &manifestations {
+            if !self
+                .store
+                .list_assets_for_manifestation(&manifestation.id)?
+                .is_empty()
+            {
+                return Ok(());
+            }
+        }
+        for collection in self.store.list_collections()? {
+            if self
+                .store
+                .collection_works(&collection.id)?
+                .contains(&work_id)
+            {
+                return Ok(());
+            }
+        }
+        for manifestation in &manifestations {
+            self.store.delete_manifestation(&manifestation.id)?;
+        }
+        self.store.delete_work(&work_id)?;
+        Ok(())
     }
 
     pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
