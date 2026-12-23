@@ -772,15 +772,19 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             let objects = FileObjectStore::new(root.join("objects-store"))
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-            // Interim custody (ADR-014 pending a keychain/passphrase UI):
-            // passphrase from the environment, dev default with a warning.
-            let passphrase = std::env::var("P2P_ABC_PASSPHRASE")
-                .unwrap_or_else(|_| "p2p-abc-dev-passphrase".to_string());
-            if std::env::var("P2P_ABC_PASSPHRASE").is_err() {
-                eprintln!(
-                    "WARNING: P2P_ABC_PASSPHRASE not set; using the dev default identity passphrase"
-                );
-            }
+            // Interim custody (ADR-014 pending a passphrase UI):
+            // passphrase from the environment if set; otherwise a
+            // per-install random passphrase persisted 0600 next to
+            // the identity (legacy dev-default age files migrate
+            // automatically — see abc-storage identity module).
+            let passphrase = match std::env::var("P2P_ABC_PASSPHRASE") {
+                Ok(value) if !value.is_empty() => value,
+                _ => abc_storage::load_or_create_install_passphrase(
+                    root.join("identity-passphrase.txt"),
+                    root.join("identity.age"),
+                )
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?,
+            };
             let identity =
                 LocalIdentity::load_or_create_keychain(root.join("identity.age"), &passphrase)
                     .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
@@ -816,6 +820,7 @@ pub fn run() {
                 0
             };
             let node_config = NodeConfig {
+        disable_mdns: false,
                 data_dir: root.clone(),
                 passphrase: passphrase.clone(),
                 listen_addr: Some(

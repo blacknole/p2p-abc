@@ -115,6 +115,120 @@ fn store_seed_keychain(path: &Path, seed: &[u8; 32]) -> bool {
         .is_ok()
 }
 
+/// Legacy dev-default age passphrase (pre-2026-12 installs). Only
+/// used to recognize and migrate age files created with it; new
+/// installs get a per-install random passphrase instead (see
+/// [`load_or_create_install_passphrase`]).
+pub const LEGACY_DEV_PASSPHRASE: &str = "p2p-abc-dev-passphrase";
+
+/// Writes `seed` age-encrypted under `passphrase` to `path`
+/// (0600 on Unix) via a sibling temp + rename, so an interrupted
+/// write never leaves a torn identity file.
+fn write_age_file(path: &Path, passphrase: &str, seed: &[u8; 32]) -> PortResult<()> {
+    let ciphertext = age_encrypt(passphrase, seed)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".identity.tmp-{}-{nanos}", std::process::id()));
+    let write_result = (|| -> PortResult<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| PortError::storage(format!("create identity temp: {e}")))?;
+            file.write_all(&ciphertext)
+                .map_err(|e| PortError::storage(format!("write identity temp: {e}")))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, &ciphertext)
+                .map_err(|e| PortError::storage(format!("write identity temp: {e}")))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path)
+        .map_err(|e| PortError::storage(format!("install identity file: {e}")))
+}
+
+/// Resolves the age-fallback passphrase for an install when the
+/// caller did not provide one via the environment: a per-install
+/// random passphrase persisted at `passphrase_path` (0600 on
+/// Unix). Legacy installs whose age file was encrypted with
+/// [`LEGACY_DEV_PASSPHRASE`] are migrated in place to the new
+/// passphrase (same seed). If an existing age file does not
+/// decrypt with the legacy default (it was protected by a custom
+/// passphrase), the legacy default is returned unchanged,
+/// preserving prior behavior for env-managed installs.
+pub fn load_or_create_install_passphrase(
+    passphrase_path: impl AsRef<Path>,
+    age_path: impl AsRef<Path>,
+) -> PortResult<String> {
+    let passphrase_path = passphrase_path.as_ref();
+    if let Ok(existing) = std::fs::read_to_string(passphrase_path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let age_path = age_path.as_ref();
+    let generated_seed = random_seed()?;
+    let generated: String = generated_seed.iter().map(|b| format!("{b:02x}")).collect();
+    if age_path.exists() {
+        match LocalIdentity::load_or_create(age_path, LEGACY_DEV_PASSPHRASE) {
+            Ok(identity) => {
+                write_age_file(age_path, &generated, &identity.seed_bytes())?;
+            }
+            Err(_) => return Ok(LEGACY_DEV_PASSPHRASE.to_string()),
+        }
+    }
+    if let Some(parent) = passphrase_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| PortError::storage(format!("create passphrase dir: {e}")))?;
+    }
+    let write_result = (|| -> PortResult<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(passphrase_path)
+                .map_err(|e| PortError::storage(format!("create passphrase file: {e}")))?;
+            file.write_all(generated.as_bytes())
+                .map_err(|e| PortError::storage(format!("write passphrase file: {e}")))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(passphrase_path, generated.as_bytes())
+                .map_err(|e| PortError::storage(format!("write passphrase file: {e}")))?;
+        }
+        Ok(())
+    })();
+    match write_result {
+        Ok(()) => Ok(generated),
+        Err(_) => match std::fs::read_to_string(passphrase_path) {
+            Ok(existing) if !existing.trim().is_empty() => Ok(existing.trim().to_string()),
+            _ => Ok(generated),
+        },
+    }
+}
+
 impl LocalIdentity {
     /// Loads the age-encrypted seed at `path`, or generates and stores a
     /// fresh identity there under `passphrase` (0600 on Unix).
@@ -137,25 +251,8 @@ impl LocalIdentity {
                 .map_err(|e| PortError::storage(format!("create identity dir: {e}")))?;
         }
         let seed = random_seed()?;
-        let ciphertext = age_encrypt(passphrase, &seed)?;
-        #[cfg(unix)]
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-                .map_err(|e| PortError::storage(format!("create identity file: {e}")))?;
-            file.write_all(&ciphertext)
-                .map_err(|e| PortError::storage(format!("write identity file: {e}")))?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(path, &ciphertext)
-                .map_err(|e| PortError::storage(format!("write identity file: {e}")))?;
-        }
+        write_age_file(path, passphrase, &seed)?;
+
         Ok(Self {
             signing_key: SigningKey::from_bytes(&seed),
         })

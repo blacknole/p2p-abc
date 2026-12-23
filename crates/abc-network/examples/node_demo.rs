@@ -370,6 +370,7 @@ async fn main() {
         .collect();
 
     let mut node = spawn_node(NodeConfig {
+        disable_mdns: false,
         data_dir,
         passphrase,
         listen_addr,

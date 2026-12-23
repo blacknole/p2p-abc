@@ -383,6 +383,44 @@ impl LibraryStore for InMemoryLibrary {
         Ok(classes)
     }
 
+    fn delete_manifestation(&self, manifestation_id: &ManifestationId) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        if inner.manifestations.remove(manifestation_id).is_none() {
+            return Err(PortError::not_found(format!(
+                "manifestation {manifestation_id}"
+            )));
+        }
+        inner.identifiers.retain(|identifier| {
+            !matches!(identifier.owner, IdentifierOwner::Manifestation(id) if id == *manifestation_id)
+        });
+        Ok(())
+    }
+
+    fn delete_work(&self, work_id: &WorkId) -> PortResult<()> {
+        let mut inner = self.lock()?;
+        if inner.works.remove(work_id).is_none() {
+            return Err(PortError::not_found(format!("work {work_id}")));
+        }
+        let manifestation_ids: Vec<ManifestationId> = inner
+            .manifestations
+            .values()
+            .filter(|m| m.work_id == *work_id)
+            .map(|m| m.id)
+            .collect();
+        inner.manifestations.retain(|_, m| m.work_id != *work_id);
+        inner.identifiers.retain(|identifier| {
+            !matches!(identifier.owner, IdentifierOwner::Work(id) if id == *work_id)
+                && !matches!(identifier.owner, IdentifierOwner::Manifestation(id) if manifestation_ids.contains(&id))
+        });
+        inner.items.remove(work_id);
+        inner.author_links.retain(|(wid, _, _, _)| wid != work_id);
+        inner.work_tags.retain(|(wid, _)| wid != work_id);
+        inner
+            .assets
+            .retain(|_, asset| !manifestation_ids.contains(&asset.manifestation_id));
+        Ok(())
+    }
+
     fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()> {
         let mut inner = self.lock()?;
         if inner.assets.remove(asset_id).is_none() {

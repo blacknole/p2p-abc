@@ -28,9 +28,11 @@ pub mod sync;
 pub use sync::{CollectionImportReport, SyncReport};
 
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum accepted import size (100 MiB).
@@ -432,14 +434,31 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Application service over a library store and an object store.
+/// Cache key for signed manifests: every envelope input (asset,
+/// work, manifestation, cid, signer), so hits are never stale.
+type EnvelopeCacheKey = (AssetId, WorkId, ManifestationId, Cid, String);
+
+type EnvelopeCache = Mutex<HashMap<EnvelopeCacheKey, abc_metadata::ManifestEnvelope>>;
+
 pub struct LibraryService<S, O> {
     store: S,
     objects: O,
+    /// Signed-manifest cache keyed by (asset, work, manifestation,
+    /// cid, signer pubkey): every component is an envelope input,
+    /// so hits are never stale across merges/relinks (key changes),
+    /// and asset deletion only orphans entries (bounded by the
+    /// clear-at-cap in create_signed_manifest). Without this, each
+    /// catalog query re-signs every asset in the network loop.
+    envelope_cache: EnvelopeCache,
 }
 
 impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     pub fn new(store: S, objects: O) -> Self {
-        Self { store, objects }
+        Self {
+            store,
+            objects,
+            envelope_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn store(&self) -> &S {
@@ -692,38 +711,55 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             }
         }
         let bundle = self.create_work(work_request)?;
-        let manifestation = self.add_manifestation(AddManifestationRequest {
-            work_id: bundle.work.id,
-            edition: request.edition,
-            publisher: request.publisher,
-            publication_date: request.publication_date,
-            language: request.manifestation_language,
-            rights_status: request.rights_status,
-            identifiers: Vec::new(),
-        })?;
-        let asset = DigitalAsset {
-            id: AssetId::new_v7(),
-            manifestation_id: manifestation.id,
-            cid: stored.cid.clone(),
-            format,
-            size_bytes: stored.size_bytes,
-            original_filename: Some(request.original_filename),
-            original_hash: Some(original_hash),
-            processing_status: ProcessingStatus::Imported,
-            distribution_consent: true,
-            created_at: now,
-        };
-        let object = StorageObject {
-            cid: stored.cid.clone(),
-            file_path: stored.file_path,
-            size_bytes: stored.size_bytes,
-            verification_status: VerificationStatus::Verified,
-            last_verified_at: Some(now),
-            created_at: now,
-        };
-        self.store
-            .create_asset(&asset, &object, &[StorageClass::Personal])?;
-        Ok(ImportOutcome::Imported(asset))
+        let import_result = (|| -> ServiceResult<DigitalAsset> {
+            let manifestation = self.add_manifestation(AddManifestationRequest {
+                work_id: bundle.work.id,
+                edition: request.edition.clone(),
+                publisher: request.publisher.clone(),
+                publication_date: request.publication_date,
+                language: request.manifestation_language.clone(),
+                rights_status: request.rights_status,
+                identifiers: Vec::new(),
+            })?;
+            let asset = DigitalAsset {
+                id: AssetId::new_v7(),
+                manifestation_id: manifestation.id,
+                cid: stored.cid.clone(),
+                format,
+                size_bytes: stored.size_bytes,
+                original_filename: Some(request.original_filename.clone()),
+                original_hash: Some(original_hash),
+                processing_status: ProcessingStatus::Imported,
+                distribution_consent: true,
+                created_at: now,
+            };
+            let object = StorageObject {
+                cid: stored.cid.clone(),
+                file_path: stored.file_path.clone(),
+                size_bytes: stored.size_bytes,
+                verification_status: VerificationStatus::Verified,
+                last_verified_at: Some(now),
+                created_at: now,
+            };
+            self.store
+                .create_asset(&asset, &object, &[StorageClass::Personal])?;
+            Ok(asset)
+        })();
+        match import_result {
+            Ok(asset) => Ok(ImportOutcome::Imported(asset)),
+            Err(e) => {
+                // Compensating rollback: a failure after create_work
+                // previously left ghost works behind. Deleting the
+                // work cascades manifestations/identifiers/library
+                // item and clears its FTS row. The object file is
+                // removed too when nothing references the CID.
+                let _ = self.store.delete_work(&bundle.work.id);
+                if matches!(self.store.find_asset_by_cid(&stored.cid), Ok(None)) {
+                    let _ = self.objects.remove_object(&stored.file_path);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn get_asset(&self, asset_id: AssetId) -> ServiceResult<DigitalAsset> {
@@ -955,12 +991,59 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
         let Some(object) = self.store.get_storage_object(cid)? else {
             return Ok(false);
         };
+        let mut affected_works = Vec::new();
         while let Some(asset) = self.store.find_asset_by_cid(cid)? {
+            if let Ok(Some(manifestation)) = self.store.get_manifestation(&asset.manifestation_id) {
+                if !affected_works.contains(&manifestation.work_id) {
+                    affected_works.push(manifestation.work_id);
+                }
+            }
             self.store.delete_asset(&asset.id)?;
         }
         self.store.delete_storage_object(cid)?;
         self.objects.remove_object(&object.file_path)?;
+        // Do not leave empty "received" works behind: when the last
+        // asset of a work is gone (and it is not referenced by any
+        // collection), drop its manifestations and the work itself.
+        // Best-effort: eviction already succeeded; cleanup failures
+        // (e.g. FK guards) leave the work as before.
+        for work_id in affected_works {
+            let _ = self.cleanup_empty_work(work_id);
+        }
         Ok(true)
+    }
+
+    /// Deletes a work with no remaining assets and no collection
+    /// references. Used after preservation eviction so evicted
+    /// "received" works do not linger as empty shells.
+    fn cleanup_empty_work(&self, work_id: WorkId) -> ServiceResult<()> {
+        if self.store.get_work(&work_id)?.is_none() {
+            return Ok(());
+        }
+        let manifestations = self.store.list_manifestations(&work_id)?;
+        for manifestation in &manifestations {
+            if !self
+                .store
+                .list_assets_for_manifestation(&manifestation.id)?
+                .is_empty()
+            {
+                return Ok(());
+            }
+        }
+        for collection in self.store.list_collections()? {
+            if self
+                .store
+                .collection_works(&collection.id)?
+                .contains(&work_id)
+            {
+                return Ok(());
+            }
+        }
+        for manifestation in &manifestations {
+            self.store.delete_manifestation(&manifestation.id)?;
+        }
+        self.store.delete_work(&work_id)?;
+        Ok(())
     }
 
     pub fn set_distribution_consent(&self, asset_id: AssetId, consent: bool) -> ServiceResult<()> {
@@ -1165,6 +1248,18 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
                 "asset {asset_id} does not belong to work {work_id}"
             ))));
         }
+        let cache_key = (
+            asset.id,
+            work_id,
+            manifestation.id,
+            asset.cid.clone(),
+            signer.public_key_hex(),
+        );
+        if let Ok(cache) = self.envelope_cache.lock() {
+            if let Some(envelope) = cache.get(&cache_key) {
+                return Ok(envelope.clone());
+            }
+        }
         let blocks = self.store.content_blocks(&asset.cid)?;
         let blocks = if blocks.is_empty() {
             let data = self.objects.read(&asset.cid)?;
@@ -1184,7 +1279,14 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             blocks,
             created_at: now_secs(),
         });
-        Ok(abc_metadata::sign_manifest(&manifest, signer)?)
+        let envelope = abc_metadata::sign_manifest(&manifest, signer)?;
+        if let Ok(mut cache) = self.envelope_cache.lock() {
+            if cache.len() > 10_000 {
+                cache.clear();
+            }
+            cache.insert(cache_key, envelope.clone());
+        }
+        Ok(envelope)
     }
 
     /// Re-verifies every stored object: full CID check plus per-block

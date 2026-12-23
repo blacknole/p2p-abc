@@ -17,7 +17,10 @@ pub mod memory;
 pub mod sqlite;
 pub mod store;
 
-pub use identity::{DeviceRecord, DeviceRegistry, LocalIdentity};
+pub use identity::{
+    load_or_create_install_passphrase, DeviceRecord, DeviceRegistry, LocalIdentity,
+    LEGACY_DEV_PASSPHRASE,
+};
 pub use memory::InMemoryLibrary;
 pub use sqlite::SqliteLibrary;
 pub use store::{cid_for_bytes, sha256_hex, FileObjectStore, InMemoryObjectStore};

@@ -53,6 +53,7 @@ fn seed_distributable(dir: &std::path::Path) -> Cid {
 
 fn config(dir: &std::path::Path) -> NodeConfig {
     NodeConfig {
+        disable_mdns: true,
         data_dir: dir.to_path_buf(),
         passphrase: "test-passphrase-1234".to_string(),
         listen_addr: Some("/ip4/127.0.0.1/tcp/0".parse().unwrap()),
@@ -112,6 +113,7 @@ async fn two_nodes_announce_query_transfer_and_restart() {
 
 fn config_with_quota(dir: &std::path::Path, quota: Option<u64>) -> NodeConfig {
     NodeConfig {
+        disable_mdns: true,
         preservation_quota_bytes: quota,
         preservation_interval_secs: None,
         ..config(dir)

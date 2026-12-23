@@ -732,6 +732,30 @@ impl SqliteLibrary {
         .map_err(db_err)
     }
 
+    /// Incremental FTS maintenance for one work: previously every
+    /// create/update rebuilt the WHOLE index (DELETE + INSERT
+    /// SELECT over the library), making bulk imports O(N^2). The
+    /// full rebuild remains for explicit index rebuilds.
+    fn rebuild_index_for_work(conn: &Connection, work_id: &WorkId) -> PortResult<()> {
+        conn.execute(
+            "DELETE FROM works_fts WHERE work_id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO works_fts (work_id, title, subtitle, abstract, authors_text)
+             SELECT w.id, w.title, w.subtitle, w.abstract,
+                    COALESCE((SELECT GROUP_CONCAT(a.display_name, ' ')
+                              FROM work_authors wa
+                              JOIN authors a ON a.id = wa.author_id
+                              WHERE wa.work_id = w.id), '')
+             FROM works w WHERE w.id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     fn get_work_inner(conn: &Connection, id: &WorkId) -> PortResult<Option<WorkBundle>> {
         let work = query_all(
             conn,
@@ -895,7 +919,7 @@ impl LibraryStore for SqliteLibrary {
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
-        Self::rebuild_index_inner(&conn)
+        Self::rebuild_index_for_work(&conn, &work.id)
     }
 
     fn get_work(&self, id: &WorkId) -> PortResult<Option<WorkBundle>> {
@@ -943,7 +967,7 @@ impl LibraryStore for SqliteLibrary {
         if n == 0 {
             return Err(PortError::not_found(format!("work {}", work.id)));
         }
-        Self::rebuild_index_inner(&conn)
+        Self::rebuild_index_for_work(&conn, &work.id)
     }
 
     fn replace_work_authors(&self, work_id: &WorkId, authors: &[AuthorEntry]) -> PortResult<()> {
@@ -984,7 +1008,7 @@ impl LibraryStore for SqliteLibrary {
             .map_err(db_err)?;
         }
         tx.commit().map_err(db_err)?;
-        Self::rebuild_index_inner(&conn)
+        Self::rebuild_index_for_work(&conn, work_id)
     }
 
     fn create_manifestation(&self, manifestation: &Manifestation) -> PortResult<()> {
@@ -1324,6 +1348,48 @@ impl LibraryStore for SqliteLibrary {
             [cid.to_string()],
             row_storage_class,
         )
+    }
+
+    fn delete_manifestation(&self, manifestation_id: &ManifestationId) -> PortResult<()> {
+        let conn = lock(&self.conn)?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM manifestations WHERE id = ?1",
+                params![manifestation_id.to_string()],
+            )
+            .map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!(
+                "manifestation {manifestation_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn delete_work(&self, work_id: &WorkId) -> PortResult<()> {
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM manifestations WHERE work_id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM library_items WHERE work_id = ?1",
+            params![work_id.to_string()],
+        )
+        .map_err(db_err)?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM works WHERE id = ?1",
+                params![work_id.to_string()],
+            )
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        if deleted == 0 {
+            return Err(PortError::not_found(format!("work {work_id}")));
+        }
+        Self::rebuild_index_for_work(&conn, work_id)
     }
 
     fn delete_asset(&self, asset_id: &AssetId) -> PortResult<()> {
@@ -1849,5 +1915,63 @@ impl SearchIndex for SqliteLibrary {
     fn rebuild(&self) -> PortResult<()> {
         let conn = lock(&self.conn)?;
         Self::rebuild_index_inner(&conn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_database_from_schema_3() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in [
+                include_str!("../../../database/migrations/0001_initial.sql"),
+                include_str!("../../../database/migrations/0002_work_merge_audit.sql"),
+                include_str!("../../../database/migrations/0003_search_fts.sql"),
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO works (id, title, work_type, created_at, updated_at) VALUES ('018f0000-0000-7000-8000-000000000001', 'Old Title', 'book', 1, 1)",
+                [],
+            )
+            .unwrap();
+            // A real schema-3 database carries its applied-version
+            // rows; without them the runner would retry migration 1.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL
+                );
+                INSERT INTO schema_migrations (version, name, applied_at) VALUES
+                    (1, 'initial', 0), (2, 'work_merge_audit', 0), (3, 'search_fts', 0);",
+            )
+            .unwrap();
+        }
+        // Open applies migrations 4 (content blocks) and 5 (indexes).
+        let store = SqliteLibrary::open(&path).unwrap();
+        let works = store.list_works().unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].work.title, "Old Title");
+        let conn = lock(&store.conn).unwrap();
+        let index_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_manifestations_work_id', 'idx_digital_assets_cid')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index_count, 2);
+        let applied: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(applied, 5);
     }
 }

@@ -10,7 +10,7 @@
 
 use crate::{LibraryService, ServiceError, ServiceResult};
 use abc_application::{LibraryStore, ObjectStore, PortError, Signer, WorkBundle};
-use abc_domain::{Cid, Collection, CollectionId, Visibility, WorkId};
+use abc_domain::{Cid, Collection, CollectionId, IdentifierOwner, Visibility, WorkId};
 use serde::Serialize;
 use std::io::{Read, Write};
 
@@ -126,8 +126,8 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     }
 
     /// Decrypts a sync bundle, verifies its signature and that the
-    /// signer is in `trusted_pubkeys` (empty list trusts any valid
-    /// signature — callers should pass their paired devices), then
+    /// signer is in `trusted_pubkeys` (empty list trusts NOBODY —
+    /// fail closed; callers pass their paired devices), then
     /// merges: new works are added, existing works update fields only
     /// when the incoming `updated_at` is strictly newer.
     pub fn import_sync_encrypted(
@@ -154,7 +154,7 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
                 "sync bundle signature verification failed".to_string(),
             )));
         }
-        if !trusted_pubkeys.is_empty() && !trusted_pubkeys.contains(&envelope.signer_public_key) {
+        if !trusted_pubkeys.contains(&envelope.signer_public_key) {
             return Err(ServiceError::Port(PortError::invalid(
                 "sync bundle signer is not a paired device".to_string(),
             )));
@@ -174,6 +174,75 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             }
         };
         let bundles = payload.works;
+        // Pre-validate the WHOLE payload before applying anything:
+        // every typed id is re-parsed through its validating
+        // constructor and domain values checked, so a malformed
+        // bundle cannot half-apply (apply-phase errors after this
+        // point can only come from the store itself).
+        for incoming in &bundles {
+            let _: WorkId = incoming.work.id.to_string().parse().map_err(|e| {
+                ServiceError::Port(PortError::invalid(format!(
+                    "bad work id in sync bundle: {e}"
+                )))
+            })?;
+            incoming.work.validate().map_err(|e| {
+                ServiceError::Port(PortError::invalid(format!(
+                    "invalid work in sync bundle: {e}"
+                )))
+            })?;
+            for author in &incoming.authors {
+                let _: abc_domain::AuthorId =
+                    author.author.id.to_string().parse().map_err(|e| {
+                        ServiceError::Port(PortError::invalid(format!(
+                            "bad author id in sync bundle: {e}"
+                        )))
+                    })?;
+                author.author.validate().map_err(|e| {
+                    ServiceError::Port(PortError::invalid(format!(
+                        "invalid author in sync bundle: {e}"
+                    )))
+                })?;
+            }
+            for identifier in &incoming.identifiers {
+                let _: abc_domain::IdentifierId =
+                    identifier.id.to_string().parse().map_err(|e| {
+                        ServiceError::Port(PortError::invalid(format!(
+                            "bad identifier id in sync bundle: {e}"
+                        )))
+                    })?;
+                match identifier.owner {
+                    IdentifierOwner::Work(id) => {
+                        let _: WorkId = id.to_string().parse().map_err(|e| {
+                            ServiceError::Port(PortError::invalid(format!(
+                                "bad identifier owner in sync bundle: {e}"
+                            )))
+                        })?;
+                    }
+                    IdentifierOwner::Manifestation(id) => {
+                        let _: abc_domain::ManifestationId =
+                            id.to_string().parse().map_err(|e| {
+                                ServiceError::Port(PortError::invalid(format!(
+                                    "bad identifier owner in sync bundle: {e}"
+                                )))
+                            })?;
+                    }
+                }
+            }
+        }
+        for collection in &payload.collections {
+            let _: CollectionId = collection.id.to_string().parse().map_err(|e| {
+                ServiceError::Port(PortError::invalid(format!(
+                    "bad collection id in sync bundle: {e}"
+                )))
+            })?;
+            for (work_id, _) in &collection.items {
+                let _: WorkId = work_id.to_string().parse().map_err(|e| {
+                    ServiceError::Port(PortError::invalid(format!(
+                        "bad collection work id in sync bundle: {e}"
+                    )))
+                })?;
+            }
+        }
         let mut report = SyncReport::default();
         for incoming in bundles {
             match self.store.get_work(&incoming.work.id)? {
