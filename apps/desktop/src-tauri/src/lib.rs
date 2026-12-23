@@ -765,7 +765,6 @@ fn library_root(app_data_dir: PathBuf) -> Result<PathBuf, Box<dyn std::error::Er
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let root = library_root(app.path().app_data_dir()?)?;
             let store = SqliteLibrary::open(root.join("library.sqlite"))
