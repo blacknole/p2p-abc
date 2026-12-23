@@ -28,9 +28,11 @@ pub mod sync;
 pub use sync::{CollectionImportReport, SyncReport};
 
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum accepted import size (100 MiB).
@@ -432,14 +434,31 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Application service over a library store and an object store.
+/// Cache key for signed manifests: every envelope input (asset,
+/// work, manifestation, cid, signer), so hits are never stale.
+type EnvelopeCacheKey = (AssetId, WorkId, ManifestationId, Cid, String);
+
+type EnvelopeCache = Mutex<HashMap<EnvelopeCacheKey, abc_metadata::ManifestEnvelope>>;
+
 pub struct LibraryService<S, O> {
     store: S,
     objects: O,
+    /// Signed-manifest cache keyed by (asset, work, manifestation,
+    /// cid, signer pubkey): every component is an envelope input,
+    /// so hits are never stale across merges/relinks (key changes),
+    /// and asset deletion only orphans entries (bounded by the
+    /// clear-at-cap in create_signed_manifest). Without this, each
+    /// catalog query re-signs every asset in the network loop.
+    envelope_cache: EnvelopeCache,
 }
 
 impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
     pub fn new(store: S, objects: O) -> Self {
-        Self { store, objects }
+        Self {
+            store,
+            objects,
+            envelope_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn store(&self) -> &S {
@@ -1165,6 +1184,18 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
                 "asset {asset_id} does not belong to work {work_id}"
             ))));
         }
+        let cache_key = (
+            asset.id,
+            work_id,
+            manifestation.id,
+            asset.cid.clone(),
+            signer.public_key_hex(),
+        );
+        if let Ok(cache) = self.envelope_cache.lock() {
+            if let Some(envelope) = cache.get(&cache_key) {
+                return Ok(envelope.clone());
+            }
+        }
         let blocks = self.store.content_blocks(&asset.cid)?;
         let blocks = if blocks.is_empty() {
             let data = self.objects.read(&asset.cid)?;
@@ -1184,7 +1215,14 @@ impl<S: LibraryStore, O: ObjectStore> LibraryService<S, O> {
             blocks,
             created_at: now_secs(),
         });
-        Ok(abc_metadata::sign_manifest(&manifest, signer)?)
+        let envelope = abc_metadata::sign_manifest(&manifest, signer)?;
+        if let Ok(mut cache) = self.envelope_cache.lock() {
+            if cache.len() > 10_000 {
+                cache.clear();
+            }
+            cache.insert(cache_key, envelope.clone());
+        }
+        Ok(envelope)
     }
 
     /// Re-verifies every stored object: full CID check plus per-block

@@ -178,6 +178,10 @@ pub struct NodeConfig {
     /// disables periodic republication; records are still provided at
     /// startup and on each new connection.
     pub kad_republish_interval_secs: Option<u64>,
+    /// Disable mDNS LAN discovery. Tests that must stay isolated
+    /// from ambient LAN peers (other suites, real installs on the
+    /// dev machine) set this; production defaults to false.
+    pub disable_mdns: bool,
 }
 
 /// One peer found via a tracker rendezvous node: where to reach
@@ -713,7 +717,7 @@ impl NodeHandle {
 #[allow(unreachable_code)]
 struct AbcBehaviour {
     identify: libp2p::identify::Behaviour,
-    mdns: libp2p::mdns::tokio::Behaviour,
+    mdns: libp2p::swarm::behaviour::toggle::Toggle<libp2p::mdns::tokio::Behaviour>,
     catalog: request_response::Behaviour<CborCodec<CatalogRequest, CatalogResponse>>,
     kad: libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     transfer: request_response::Behaviour<CborCodec<TransferRequest, TransferResponse>>,
@@ -732,13 +736,21 @@ impl AbcBehaviour {
         peer_id: PeerId,
         public_key: libp2p::identity::PublicKey,
         relay_client: libp2p::relay::client::Behaviour,
+        disable_mdns: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Ok(Self {
             identify: libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
                 "/abc/1.0.0".to_string(),
                 public_key,
             )),
-            mdns: libp2p::mdns::tokio::Behaviour::new(libp2p::mdns::Config::default(), peer_id)?,
+            mdns: libp2p::swarm::behaviour::toggle::Toggle::from(if disable_mdns {
+                None
+            } else {
+                Some(libp2p::mdns::tokio::Behaviour::new(
+                    libp2p::mdns::Config::default(),
+                    peer_id,
+                )?)
+            }),
             catalog: request_response::Behaviour::new(
                 [(StreamProtocol::new(CATALOG_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(10)),
@@ -1113,6 +1125,7 @@ pub async fn spawn_node(
     let keypair = libp2p_keypair(&identity)?;
     let peer_id = keypair.public().to_peer_id();
     let public_key = keypair.public();
+    let disable_mdns = config.disable_mdns;
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
@@ -1125,7 +1138,7 @@ pub async fn spawn_node(
             libp2p::yamux::Config::default,
         )?
         .with_behaviour(|_, relay_client| {
-            AbcBehaviour::new(peer_id, public_key.clone(), relay_client)
+            AbcBehaviour::new(peer_id, public_key.clone(), relay_client, disable_mdns)
                 .expect("build abc behaviour")
         })?
         .with_swarm_config(|cfg| cfg)
