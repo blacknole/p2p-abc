@@ -170,7 +170,10 @@ fn encrypted_backup_roundtrip_and_wrong_passphrase_fails() {
     assert_eq!(restored.get_work(&work.id).unwrap().unwrap().work, work);
 
     let bad_path = dir.path().join("bad.sqlite");
+    std::fs::write(&bad_path, b"sentinel").unwrap();
     assert!(SqliteLibrary::restore_encrypted_from(&encrypted, "wrong", &bad_path).is_err());
+    // A failed restore must never truncate the destination.
+    assert_eq!(std::fs::read(&bad_path).unwrap(), b"sentinel");
 }
 
 #[test]
