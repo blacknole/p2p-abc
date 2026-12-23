@@ -18,17 +18,21 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; img-src 'self' data: blob: asset: https://asset.localhost; media-src 'self' blob: asset: https://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/p2p-abc/objects-store/**"]
+        "scope": [
+          "$APPDATA/p2p-abc/objects-store/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/pdf-inspector"],
+    "externalBin": [
+      "binaries/pdf-inspector"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

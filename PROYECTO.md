@@ -21,13 +21,13 @@ sin incentivos financieros, sin nube obligatoria.
   Dominio → SQLite/migraciones → servicios → búsqueda FTS5 → importación
   PDF/EPUB con CIDv1 + worker aislado de metadatos → export (JSON/BibTeX/RIS/
   anotaciones) y backup (incl. cifrado) → UI de biblioteca en el shell.
-- [~] **v0.2.0** — Milestone 2: lector endurecido (en curso)
-  PDF con capa de texto/búsqueda y resaltados por selección; EPUB con
-  progreso CFI. Motores provisionales (ADR-013 *Proposed*).
+- [x] **v0.2.0** — Milestone 2: lector endurecido (diciembre 2026)
+  PDF con capa de texto/búsqueda y resaltados; EPUB con TOC, búsqueda y
+  resaltados CFI. Motores pdf.js/epub.js (ADR-013 Accepted).
 - [x] **v0.3.0** — Milestone 3: manifiestos firmados, content blocks, sweeps (18/12/2026)
-- [ ] **v0.4.0** — Milestones 4–5: red P2P (libp2p) y catálogo distribuido
-- [ ] **v0.5.0** — Milestones 6–7: motor de preservación y colecciones comunitarias
-- [ ] **v0.6.0** — Milestone 8: sincronización privada cifrada
+- [x] **v0.4.0** — Milestones 4–5: red P2P (libp2p) y catálogo distribuido (diciembre 2026)
+- [x] **v0.5.0** — Milestones 6–7: motor de preservación y colecciones comunitarias (diciembre 2026)
+- [x] **v0.6.0** — Milestone 8: sincronización privada cifrada (diciembre 2026)
 - [ ] **v1.0.0** — Milestone 9: móvil
 
 ## Tareas
@@ -38,11 +38,8 @@ sin incentivos financieros, sin nube obligatoria.
 
 ### Pendientes
 
-- Decidir ADR-013 (motor PDF: pdf.js provisional vs PDFium) y endurecer sandbox del worker (ADR-008)
-- Milestone 4: protocolo CBOR + libp2p, transferencia PC↔NAS (requiere ADR-006)
-- CI de escritorio para macOS/Windows (Linux verificado; ADR-0016)
-- Publicar el repo cuando el dueño lo ordene (licencia AGPL-3.0 decidida
-  e implementada ADR-011; repo `blacknole/p2p-abc` privado por decisión expresa)
+- Endurecer sandbox del worker (ADR-008: seccomp/landlock/AppContainer)
+- CI de escritorio para macOS (diferido por decisión del dueño; Linux/Windows verificados)
 
 #### Auditoría de cero (23/12/2026) — hallazgos sin corregir aún
 

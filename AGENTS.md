@@ -40,7 +40,7 @@ All imported files and remote messages are untrusted. Document processing runs w
 Explainable, reproducible, configurable, quota-respecting, pin-respecting, evidence-based. Announcement ≠ replica. Reservation ≠ replica. A receipt must link to an actual integrity verification. Two devices of one identity are not independent replicas. Never claim permanent preservation.
 
 ## 14. Legal and distribution rules
-Private storage ≠ public distribution. `unknown` rights ≠ permission. Never auto-publish. Preserve provenance. Publishing requires explicit `distribution_consent` and a permitting `rights_status`.
+Private storage ≠ public distribution — unless the owner switches on free distribution: per ADR-012 addendum (owner decision 18/12/2026) distribution consent is presumed and announcement/serving do not gate on `distribution_consent`/`rights_status` (rights kept as provenance); handbook §27 divergence recorded in the ADR. Preserve provenance always.
 
 ## 15. Frontend rules
 Consistent design system; responsive; keyboard accessible; explicit loading/empty/error states. No fake network status, peer counts or progress. No hidden automatic sharing. The user can always see and control storage contributions.
@@ -58,7 +58,7 @@ Do not: build the whole app in one task; introduce blockchain, tokens or financi
 End every task with: **Summary · Changed files · Tests (commands + results) · Security · Limitations · Next steps**. Then update `STATUS.md` (current task, completed tasks, known issues, decisions pending).
 
 ## 20. Current stage
-Offline-first library before any networking. Order: workspace → domain → SQLite migrations → library services → search → import → reader → export. Only after the local foundation passes acceptance tests may networking begin.
+Current stage: Milestones 1–8 cores merged (offline library, reader, networking, preservation, encrypted sync, desktop shell). Remaining: public relay deployment hardening, mobile (M9, deferred by owner), ADR-008 syscall sandboxing when scheduled. Networking builds on the local foundation — never bypass it.
 
 ## 21. Final principle
 Reliable digital library first. Distributed network second. Preservation ecosystem third. Every layer works independently and improves the layer above it.

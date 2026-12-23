@@ -408,14 +408,14 @@ interface EpubSearchResult {
 
 interface EpubSectionLike {
   contents?: unknown;
-  load: (request?: Function) => Promise<unknown>;
+  load: (request?: (url: string) => Promise<unknown>) => Promise<unknown>;
   find: (query: string) => Array<{ cfi: string; excerpt: string }>;
   unload?: () => void;
 }
 
 interface EpubBookLike {
   spine?: { spineItems?: EpubSectionLike[] };
-  request?: Function;
+  request?: (url: string) => Promise<unknown>;
 }
 
 interface EpubRenditionLike {

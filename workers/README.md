@@ -1,8 +1,10 @@
-# workers — created with TASK 006 / ADR-008
+# workers — isolated document processing
 
-Isolated document-processing workers (`pdf-inspector`, `pdf-rebuilder`,
-`epub-validator`) will live here as separate processes with no network and
-no general filesystem access (handbook §24–§26).
-
-Nothing exists yet: the sandboxing model per platform must be decided in
-ADR-008 before any worker is built.
+`pdf-inspector` lives here as its own binary (workspace member
+`workers/pdf-inspector`), shipped with the desktop app as a Tauri
+sidecar (`externalBin`). It reads one untrusted document from stdin
+and writes extracted metadata (or a normalized PDF with
+`--normalize`) as JSON/bytes to stdout: no network, no filesystem
+access beyond stdin/stdout, empty environment, temp-dir CWD, size
+caps and a wall-clock timeout (see `abc-library` worker spawning and
+ADR-008 for the sandbox roadmap).

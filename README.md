@@ -8,14 +8,13 @@ Networking, distributed catalog, preservation and private sync are optional
 layers added only after the local foundation passes its acceptance tests
 (handbook §35–§42, AGENTS.md §20).
 
-> **Status:** Milestone 1 core is functional at the service level
-> (TASK 002–006 + 008 partial): domain model, SQLite + migrations, library
-> services, FTS5 search, and PDF/EPUB import into a CIDv1 content-addressed
-> store — all offline, no UI yet (Tauri shell is TASK 001b; reader is
-> TASK 007). Try it:
-> `cargo test --workspace` (23 tests) or
-> `cargo run --example minimal_library -p abc-library`.
-> See `STATUS.md` for details and open limitations.
+> **Status:** Milestones 1–8 cores merged (PRs #1–#34): offline-first
+> library (SQLite + FTS5, CIDv1 store, PDF/EPUB import + reader with
+> annotations), libp2p networking (mDNS/tracker/DHT discovery, verified
+> transfer, preservation engine), encrypted device sync — with a Tauri
+> desktop shell (Linux verified; Windows CI-green). Try it:
+> `cargo test --workspace` or launch the desktop app from `apps/desktop`.
+> See `STATUS.md` for details, verified topologies and open limitations.
 
 ## Principles (handbook §2–§3)
 
@@ -42,7 +41,7 @@ layers added only after the local foundation passes its acceptance tests
 | `crates/abc-application` | Use cases, commands, ports (traits) (TASK 003/004). |
 | `database/migrations/` | Numbered SQLite migrations (start in TASK 003). |
 | `docs/` | PRODUCT, ARCHITECTURE, DATABASE, NETWORK, PRESERVATION, DOCUMENT_PROCESSING, SYNC, UX, ROADMAP, ADR/. |
-| `apps/desktop/` | Tauri 2 + React shell — **TASK 001b, not yet created**. |
+| `apps/desktop/` | Tauri 2 + React shell — desktop app (TASK 001b, done). |
 | `workers/`, `protocols/`, `tests/` | Created at their milestones (see handbook §8/§10). |
 
 Crates for later milestones (`abc-network`, `abc-protocol`, `abc-preservation`,

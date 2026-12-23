@@ -68,6 +68,10 @@ jobs:
         working-directory: apps/desktop
         run: npm run build
 
+      - name: Frontend lint
+        working-directory: apps/desktop
+        run: npm run lint
+
       # The installed bundle must carry the pdf-inspector worker as
       # a Tauri sidecar (externalBin in tauri.conf.json); production
       # builds cannot rely on finding it under target/.
