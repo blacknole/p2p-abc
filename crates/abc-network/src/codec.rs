@@ -2,7 +2,7 @@
 //! Frame: 4-byte big-endian length + CBOR payload, capped by
 //! `abc_protocol::MAX_FRAME_BYTES` on both read and write.
 
-use abc_protocol::MAX_FRAME_BYTES;
+use abc_protocol::{ProtocolMessage, MAX_FRAME_BYTES};
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use libp2p::request_response::Codec;
 use libp2p::StreamProtocol;
@@ -59,8 +59,8 @@ where
 
 impl<Req, Resp> Codec for CborCodec<Req, Resp>
 where
-    Req: Serialize + DeserializeOwned + Send + 'static,
-    Resp: Serialize + DeserializeOwned + Send + 'static,
+    Req: Serialize + DeserializeOwned + Send + 'static + ProtocolMessage,
+    Resp: Serialize + DeserializeOwned + Send + 'static + ProtocolMessage,
 {
     type Protocol = StreamProtocol;
     type Request = Req;
@@ -75,8 +75,12 @@ where
         T: AsyncRead + Unpin + Send,
     {
         let payload = read_frame(io).await?;
-        ciborium::de::from_reader(payload.as_slice())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+        let request: Self::Request = ciborium::de::from_reader(payload.as_slice())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        request
+            .validate()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(request)
     }
 
     async fn read_response<T>(
@@ -88,8 +92,12 @@ where
         T: AsyncRead + Unpin + Send,
     {
         let payload = read_frame(io).await?;
-        ciborium::de::from_reader(payload.as_slice())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+        let response: Self::Response = ciborium::de::from_reader(payload.as_slice())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        response
+            .validate()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(response)
     }
 
     async fn write_request<T>(
