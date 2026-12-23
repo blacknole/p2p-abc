@@ -84,3 +84,6 @@ jobs:
       - name: Tauri bundle build (actually packages the app)
         working-directory: apps/desktop
         run: npm run tauri -- build
+
+      - name: Desktop shell tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

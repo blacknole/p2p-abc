@@ -41,6 +41,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "content_blocks",
         include_str!("../../../database/migrations/0004_content_blocks.sql"),
     ),
+    (
+        5,
+        "indexes",
+        include_str!("../../../database/migrations/0005_indexes.sql"),
+    ),
 ];
 
 fn db_err(error: rusqlite::Error) -> PortError {
@@ -489,8 +494,10 @@ impl SqliteLibrary {
     }
 
     fn init(conn: Connection) -> PortResult<Self> {
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
-            .map_err(db_err)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(db_err)?;
         let library = Self {
             conn: Mutex::new(conn),
         };

@@ -125,3 +125,46 @@ pub fn parse_node_address(input: &str) -> Result<Multiaddr, String> {
     }
     decode_connect_code(trimmed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_addr() -> Multiaddr {
+        "/ip4/192.168.1.20/tcp/4001/p2p/12D3KooWNDj1fb53kEcSMTZJikX66tyfRjrVuRMQFeBT4ZHuSr1p"
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn connect_code_roundtrips_and_tolerates_formatting() {
+        let addr = sample_addr();
+        let code = encode_connect_code(&addr);
+        assert!(code.starts_with("P2P-"));
+        assert_eq!(decode_connect_code(&code).unwrap(), addr);
+        let messy = code.to_lowercase().replace('-', "_");
+        assert_eq!(decode_connect_code(&messy).unwrap(), addr);
+        assert_eq!(parse_node_address(&code).unwrap(), addr);
+        assert_eq!(parse_node_address(&addr.to_string()).unwrap(), addr);
+    }
+
+    #[test]
+    fn connect_code_rejects_typos_and_garbage() {
+        let code = encode_connect_code(&sample_addr());
+        let mut chars: Vec<char> = code.chars().collect();
+        let pos = chars
+            .iter()
+            .position(|c| c.is_ascii_alphanumeric() && *c != '-')
+            .unwrap()
+            + 4;
+        chars[pos] = if chars[pos] == 'A' { 'B' } else { 'A' };
+        let bad: String = chars.into_iter().collect();
+        assert!(
+            decode_connect_code(&bad).is_err(),
+            "typo must fail checksum: {bad}"
+        );
+        assert!(decode_connect_code("").is_err());
+        assert!(decode_connect_code("not a code!!").is_err());
+        assert!(parse_node_address("garbage").is_err());
+    }
+}

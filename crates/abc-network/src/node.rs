@@ -1098,7 +1098,11 @@ pub async fn spawn_node(
     config: NodeConfig,
 ) -> Result<NodeHandle, Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(&config.data_dir)?;
-    let identity = Arc::new(LocalIdentity::load_or_create(
+    // Same custody loader as the desktop shell (keychain-first):
+    // shell and node must derive the SAME identity, or signed
+    // manifests and sync bundles diverge from the shown pubkey
+    // (zero-audit 23/12/2026 double-identity finding).
+    let identity = Arc::new(LocalIdentity::load_or_create_keychain(
         config.data_dir.join("identity.age"),
         &config.passphrase,
     )?);

@@ -117,7 +117,21 @@ async fn run_relay_server(args: &[String]) {
                     let encoded = keypair
                         .to_protobuf_encoding()
                         .expect("encode relay identity");
-                    std::fs::write(&path, encoded).expect("write relay identity file");
+                    // The file holds the relay private key: create
+                    // it 0600 on Unix instead of default perms.
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    let mut identity_file =
+                        options.open(&path).expect("create relay identity file");
+                    use std::io::Write as _;
+                    identity_file
+                        .write_all(&encoded)
+                        .expect("write relay identity file");
                     keypair
                 }
             }
@@ -251,6 +265,24 @@ async fn run_relay_server(args: &[String]) {
                                                 }
                                                 _ => {
                                                     registrations.insert(peer, (addrs, titles, now));
+                                                }
+                                            }
+                                            // Bound registration growth
+                                            // (demo relay hardening): expire
+                                            // stale entries and cap total size.
+                                            registrations.retain(|_, (_, _, at)| {
+                                                at.elapsed() < Duration::from_secs(900)
+                                            });
+                                            while registrations.len() > 10_000 {
+                                                let oldest = registrations
+                                                    .iter()
+                                                    .min_by_key(|(_, (_, _, at))| *at)
+                                                    .map(|(peer_id, _)| *peer_id);
+                                                match oldest {
+                                                    Some(oldest_peer) => {
+                                                        registrations.remove(&oldest_peer);
+                                                    }
+                                                    None => break,
                                                 }
                                             }
                                             abc_protocol::TrackerResponse::ack()

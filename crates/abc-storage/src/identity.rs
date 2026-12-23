@@ -68,26 +68,49 @@ fn keychain_enabled() -> bool {
     std::env::var("P2P_ABC_KEYCHAIN").map_or(true, |value| value != "off")
 }
 
-fn seed_from_keychain() -> Option<[u8; 32]> {
-    if !keychain_enabled() {
+fn keyring_user_for(path: &Path) -> String {
+    // One keychain entry per identity file (data dir): the shell
+    // and the embedded node resolve the same path, so they derive
+    // the same identity, while independent installs/tests on the
+    // same machine/account stay distinct (a single global entry
+    // made every node on the machine share one identity).
+    format!(
+        "identity-seed-v1:{}",
+        crate::sha256_hex(path.to_string_lossy().as_bytes())
+    )
+}
+
+fn seed_from_entry(user: &str) -> Option<[u8; 32]> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, user).ok()?;
+    let hex = entry.get_password().ok()?;
+    // Corrupt/truncated entries (odd length, non-hex, non-ASCII)
+    // must degrade to "no keychain seed", never panic on slicing.
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
-    let hex = entry.get_password().ok()?;
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
-        .collect::<Result<Vec<u8>, _>>()
-        .ok()?;
+    let bytes: Vec<u8> = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<_>>>()?;
     <[u8; 32]>::try_from(bytes.as_slice()).ok()
 }
 
-fn store_seed_keychain(seed: &[u8; 32]) -> bool {
+fn seed_from_keychain(path: &Path) -> Option<[u8; 32]> {
+    if !keychain_enabled() {
+        return None;
+    }
+    seed_from_entry(&keyring_user_for(path))
+}
+
+fn store_seed_keychain(path: &Path, seed: &[u8; 32]) -> bool {
     if !keychain_enabled() {
         return false;
     }
     let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+    keyring::Entry::new(KEYRING_SERVICE, &keyring_user_for(path))
         .and_then(|entry| entry.set_password(&hex))
         .is_ok()
 }
@@ -146,13 +169,27 @@ impl LocalIdentity {
         path: impl AsRef<std::path::Path>,
         passphrase: &str,
     ) -> PortResult<Self> {
-        if let Some(seed) = seed_from_keychain() {
+        let path = path.as_ref();
+        if let Some(seed) = seed_from_keychain(path) {
             return Ok(Self {
                 signing_key: SigningKey::from_bytes(&seed),
             });
         }
         let identity = Self::load_or_create(path, passphrase)?;
-        let _ = store_seed_keychain(&identity.seed_bytes());
+        // Legacy global entry migration: adopt (and copy to the
+        // per-path entry) only if it is actually this data dir's
+        // seed. A mismatched legacy entry belongs to another
+        // install/profile on this machine and is ignored — the age
+        // file is this data dir's identity and wins.
+        if keychain_enabled() {
+            if let Some(legacy) = seed_from_entry(KEYRING_USER) {
+                if legacy == identity.seed_bytes() {
+                    let _ = store_seed_keychain(path, &legacy);
+                    return Ok(identity);
+                }
+            }
+        }
+        let _ = store_seed_keychain(path, &identity.seed_bytes());
         Ok(identity)
     }
 
