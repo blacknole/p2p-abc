@@ -721,6 +721,15 @@ function App() {
   async function importFile(file: File) {
     setImportMsg("Importando…");
     try {
+      // Backend hard limit (MAX_IMPORT_BYTES in abc-library):
+      // reject before materializing the whole file as a JS number
+      // array in memory.
+      if (file.size > 100 * 1024 * 1024) {
+        setImportMsg(
+          `Error al importar: el archivo supera el límite de 100 MiB (${(file.size / 1024 / 1024).toFixed(1)} MiB).`,
+        );
+        return;
+      }
       const buffer = await file.arrayBuffer();
       const data = Array.from(new Uint8Array(buffer));
       const report = await invoke<ImportReport>("import_bytes", {

@@ -531,6 +531,44 @@ impl SqliteLibrary {
         Ok(())
     }
 
+    /// Creates a uniquely named empty temp file (mode 0600 on Unix)
+    /// in `dir`, retrying on collisions. The caller owns cleanup.
+    fn unique_temp_file(
+        dir: &Path,
+        prefix: &str,
+    ) -> PortResult<(std::path::PathBuf, std::fs::File)> {
+        for attempt in 0..16u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let candidate = dir.join(format!(
+                "{prefix}-{}-{nanos}-{attempt}.tmp",
+                std::process::id()
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(file) => return Ok((candidate, file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(PortError::storage(format!(
+                        "create temp file {}: {e}",
+                        candidate.display()
+                    )))
+                }
+            }
+        }
+        Err(PortError::storage(
+            "create temp file: too many name collisions".to_string(),
+        ))
+    }
+
     /// Online backup of the whole database to `dest` (TASK 008).
     /// The destination becomes an independent, restorable SQLite file.
     pub fn backup_to(&self, dest: impl AsRef<Path>) -> PortResult<()> {
@@ -547,32 +585,50 @@ impl SqliteLibrary {
     /// Produces an age-encrypted file containing a plain SQLite backup;
     /// restore with [`Self::restore_encrypted_from`].
     pub fn backup_encrypted_to(&self, dest: impl AsRef<Path>, passphrase: &str) -> PortResult<()> {
-        let tmp = std::env::temp_dir().join(format!(
-            "p2p-abc-plain-backup-{}-{}.sqlite",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
+        let dest = dest.as_ref();
+        // Plaintext intermediate lives only in a private (0600)
+        // uniquely named temp file — never at a predictable
+        // world-readable /tmp path — and is removed on every path
+        // we control (a hard kill mid-run can still strand it in
+        // temp_dir, but never with loose permissions or a guessable
+        // name).
+        let (tmp, plain_handle) =
+            Self::unique_temp_file(&std::env::temp_dir(), "p2p-abc-plain-backup")?;
+        drop(plain_handle);
         let result = (|| -> PortResult<()> {
             self.backup_to(&tmp)?;
             let mut plain = std::fs::File::open(&tmp)
                 .map_err(|e| PortError::storage(format!("open plain backup: {e}")))?;
-            let encrypted = std::fs::File::create(dest.as_ref())
-                .map_err(|e| PortError::storage(format!("create encrypted backup: {e}")))?;
-            let encryptor = age::Encryptor::with_user_passphrase(age::secrecy::SecretString::from(
-                passphrase.to_string(),
-            ));
-            let mut writer = encryptor
-                .wrap_output(encrypted)
-                .map_err(|e| PortError::storage(format!("age encryptor: {e}")))?;
-            std::io::copy(&mut plain, &mut writer)
-                .map_err(|e| PortError::storage(format!("age encrypt write: {e}")))?;
-            writer
-                .finish()
-                .map_err(|e| PortError::storage(format!("age encrypt finish: {e}")))?;
-            Ok(())
+            // Encrypt into a sibling temp first and rename over the
+            // destination only on success, so a failed run never
+            // destroys a previous good backup.
+            let dest_dir = dest
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let (enc_tmp, enc_file) = Self::unique_temp_file(dest_dir, "p2p-abc-enc-backup")?;
+            let write_result = (|| -> PortResult<()> {
+                let encryptor = age::Encryptor::with_user_passphrase(
+                    age::secrecy::SecretString::from(passphrase.to_string()),
+                );
+                let mut writer = encryptor
+                    .wrap_output(enc_file)
+                    .map_err(|e| PortError::storage(format!("age encryptor: {e}")))?;
+                std::io::copy(&mut plain, &mut writer)
+                    .map_err(|e| PortError::storage(format!("age encrypt write: {e}")))?;
+                writer
+                    .finish()
+                    .map_err(|e| PortError::storage(format!("age encrypt finish: {e}")))?;
+                Ok(())
+            })();
+            match write_result {
+                Ok(()) => std::fs::rename(&enc_tmp, dest)
+                    .map_err(|e| PortError::storage(format!("install encrypted backup: {e}"))),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&enc_tmp);
+                    Err(e)
+                }
+            }
         })();
         let _ = std::fs::remove_file(&tmp);
         result
@@ -585,25 +641,73 @@ impl SqliteLibrary {
         passphrase: &str,
         dest_db: impl AsRef<Path>,
     ) -> PortResult<Self> {
-        use std::io::Write;
-        let encrypted = std::fs::File::open(source.as_ref())
-            .map_err(|e| PortError::storage(format!("open encrypted backup: {e}")))?;
-        let decryptor = age::Decryptor::new(std::io::BufReader::new(encrypted))
-            .map_err(|e| PortError::storage(format!("age decryptor: {e}")))?;
-        let mut identity =
-            age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
-        identity.set_max_work_factor(22); // see identity.rs rationale
-        let identities: [&dyn age::Identity; 1] = [&identity];
-        let mut plain = decryptor
-            .decrypt(identities.into_iter())
-            .map_err(|e| PortError::storage(format!("age decrypt: {e}")))?;
-        let mut out = std::fs::File::create(dest_db.as_ref())
-            .map_err(|e| PortError::storage(format!("create restored db: {e}")))?;
-        std::io::copy(&mut plain, &mut out)
-            .map_err(|e| PortError::storage(format!("age decrypt write: {e}")))?;
-        out.flush()
-            .map_err(|e| PortError::storage(format!("flush restored db: {e}")))?;
+        use std::io::Write as _;
+        let dest_db = dest_db.as_ref();
+        let dest_dir = dest_db
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Decrypt into a private temp file in the destination
+        // directory first. The destination is replaced (by rename)
+        // only after decryption AND a validation open of the copy
+        // succeed, so a corrupt backup or wrong passphrase never
+        // truncates an existing good database.
+        let (tmp, mut out) = Self::unique_temp_file(dest_dir, "p2p-abc-restore")?;
+        let cleanup_sidecars = |base: &Path| {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(std::path::PathBuf::from(format!(
+                    "{}{suffix}",
+                    base.display()
+                )));
+            }
+        };
+        let decrypt_result = (|| -> PortResult<()> {
+            let encrypted = std::fs::File::open(source.as_ref())
+                .map_err(|e| PortError::storage(format!("open encrypted backup: {e}")))?;
+            let decryptor = age::Decryptor::new(std::io::BufReader::new(encrypted))
+                .map_err(|e| PortError::storage(format!("age decryptor: {e}")))?;
+            let mut identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(
+                passphrase.to_string(),
+            ));
+            identity.set_max_work_factor(22); // see identity.rs rationale
+            let identities: [&dyn age::Identity; 1] = [&identity];
+            let mut plain = decryptor
+                .decrypt(identities.into_iter())
+                .map_err(|e| PortError::storage(format!("age decrypt: {e}")))?;
+            std::io::copy(&mut plain, &mut out)
+                .map_err(|e| PortError::storage(format!("age decrypt write: {e}")))?;
+            out.flush()
+                .map_err(|e| PortError::storage(format!("flush restored db: {e}")))?;
+            Ok(())
+        })();
         drop(out);
+        if let Err(e) = decrypt_result {
+            let _ = std::fs::remove_file(&tmp);
+            cleanup_sidecars(&tmp);
+            return Err(e);
+        }
+        // Validate the decrypted copy before touching the destination.
+        let validated = match Self::open(&tmp) {
+            Ok(store) => store,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                cleanup_sidecars(&tmp);
+                return Err(e);
+            }
+        };
+        if let Ok(conn) = validated.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        drop(validated);
+        if let Err(e) = std::fs::rename(&tmp, dest_db) {
+            let _ = std::fs::remove_file(&tmp);
+            cleanup_sidecars(&tmp);
+            return Err(PortError::storage(format!("install restored db: {e}")));
+        }
+        // Stale sidecars of the previous destination must not be
+        // applied to the new database; temp sidecars are orphans.
+        cleanup_sidecars(dest_db);
+        cleanup_sidecars(&tmp);
         Self::open(dest_db)
     }
 

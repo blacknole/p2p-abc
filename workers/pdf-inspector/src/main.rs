@@ -77,9 +77,20 @@ fn inspect_pdf(data: &[u8]) -> Result<Metadata, String> {
 }
 
 fn zip_read_text(archive: &mut zip::ZipArchive<io::Cursor<&[u8]>>, name: &str) -> Option<String> {
+    use std::io::Read as _;
+    // Bound decompression: a zip-bomb EPUB entry must not OOM the
+    // worker (container/OPF XML is small by construction).
+    const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
     let mut entry = archive.by_name(name).ok()?;
     let mut text = String::new();
-    entry.read_to_string(&mut text).ok()?;
+    entry
+        .by_ref()
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MAX_ENTRY_BYTES {
+        return None;
+    }
     Some(text)
 }
 

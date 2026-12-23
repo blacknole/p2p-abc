@@ -364,13 +364,22 @@ fn run_worker(data: &[u8], args: &[&str], max_output_bytes: usize) -> Option<Vec
         let _ = stdin.write_all(&owned);
     });
     let mut stdout = child.stdout.take()?;
+    let cap = max_output_bytes;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
             match stdout.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                // Bound memory: keep draining the pipe (so the
+                // worker never blocks on a full stdout) but stop
+                // storing once the cap is exceeded — the caller
+                // rejects oversized output after the join.
+                Ok(n) => {
+                    if bytes.len() <= cap {
+                        bytes.extend_from_slice(&chunk[..n]);
+                    }
+                }
             }
         }
         bytes
